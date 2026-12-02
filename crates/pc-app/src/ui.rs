@@ -1,17 +1,17 @@
 //! On-demand Slint Fluent UI process (`audio-sock.exe --ui --ipc-port <port>`).
 //!
 //! Uses Slint's pure software renderer (zero OpenGL/Skia/WebView driver overhead)
-//! and exits completely when closed so the resident daemon holds ~1–2 MB RAM.
+//! and exits completely when closed so the resident daemon holds ~0.4–2 MB RAM.
 
 use crate::ipc::IpcClient;
 use audio_proto::{Codec, DEFAULT_PORT, PowerMode, TransportMode};
 use pc_core::{AudioDeviceInfo, StreamStatus};
 use qrcode::{Color, QrCode};
 use slint::{
-    CloseRequestResponse, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer,
+    CloseRequestResponse, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer,
     TimerMode, VecModel,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ fn render_qr_image(payload: &str) -> Image {
                 false
             };
             let px = if dark {
-                Rgb8Pixel::new(18, 18, 18)
+                Rgb8Pixel::new(18, 22, 30)
             } else {
                 Rgb8Pixel::new(255, 255, 255)
             };
@@ -43,6 +43,27 @@ fn render_qr_image(payload: &str) -> Image {
         }
     }
     Image::from_rgb8(pixel_buf)
+}
+
+/// Compute a visually pleasing 12-bar VU equalizer profile from current RMS/peak level.
+fn compute_vu_bars(peak: f32, active: bool, tick: u32) -> Vec<f32> {
+    const PROFILE: [f32; 12] = [
+        0.55, 0.78, 0.94, 1.00, 0.90, 0.98, 0.86, 0.95, 0.80, 0.68, 0.54, 0.40,
+    ];
+    if !active || peak < 0.004 {
+        return vec![0.07; 12];
+    }
+    // Gentle boost so normal speech/music (~0.08..0.4 peak) fills the meter dynamically.
+    let boosted = (peak.sqrt() * 1.15).clamp(0.08, 1.0);
+    let phase = (tick as f32) * 0.55;
+    PROFILE
+        .iter()
+        .enumerate()
+        .map(|(i, &base)| {
+            let wave = 0.78 + 0.22 * (phase + i as f32 * 0.9).sin();
+            (boosted * base * wave).clamp(0.08, 1.0)
+        })
+        .collect()
 }
 
 pub fn run_ui(ipc_port: u16) {
@@ -53,6 +74,9 @@ pub fn run_ui(ipc_port: u16) {
     app.set_local_ip(SharedString::from(local_ip.as_str()));
 
     let device_list: Rc<RefCell<Vec<AudioDeviceInfo>>> = Rc::new(RefCell::new(Vec::new()));
+    let known_phone_name: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let vu_model: Rc<VecModel<f32>> = Rc::new(VecModel::from(vec![0.07f32; 12]));
+    app.set_vu_bars(ModelRc::from(vu_model.clone()));
 
     let load_devices = {
         let ipc = ipc.clone();
@@ -85,7 +109,7 @@ pub fn run_ui(ipc_port: u16) {
     app.set_autostart(ipc.get_autostart());
     if let Ok(snap) = ipc.status() {
         app.set_is_streaming(snap.is_streaming);
-        app.set_target_ip(SharedString::from(snap.target_ip));
+        app.set_target_ip(SharedString::from(snap.target_ip.as_str()));
         app.set_target_port(SharedString::from(snap.port.to_string()));
         app.set_power_mode(snap.power_mode as i32);
         app.set_codec_mode(snap.codec as i32);
@@ -95,6 +119,12 @@ pub fn run_ui(ipc_port: u16) {
         app.set_auto_stream(snap.auto_stream);
         app.set_silence_sleep(snap.silence_sleep);
         app.set_error_text(SharedString::from(snap.last_error));
+        let badge = if snap.transport == TransportMode::UsbTcp {
+            "USB 零耗电通道".to_string()
+        } else {
+            format!("Wi-Fi · {}", snap.target_ip)
+        };
+        app.set_device_badge(SharedString::from(badge));
         let uri = pc_core::pairing_uri(&local_ip, snap.port, snap.power_mode, snap.codec);
         app.set_qr_image(render_qr_image(&uri));
         load_devices(snap.device_id);
@@ -174,6 +204,7 @@ pub fn run_ui(ipc_port: u16) {
                     ui.set_autostart(!enabled);
                 }
             } else if let Some(ui) = weak.upgrade() {
+                ui.set_error_text(SharedString::from(""));
                 ui.set_hint_text(SharedString::from(if enabled {
                     "已开启开机静默托盘自启"
                 } else {
@@ -187,6 +218,7 @@ pub fn run_ui(ipc_port: u16) {
         let ipc = ipc.clone();
         let weak = app.as_weak();
         let push = push_config.clone();
+        let known_phone_name = Rc::clone(&known_phone_name);
         app.on_discover_phone(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
@@ -195,9 +227,11 @@ pub fn run_ui(ipc_port: u16) {
             match ipc.discover() {
                 Ok(phones) if !phones.is_empty() => {
                     let first = &phones[0];
+                    *known_phone_name.borrow_mut() = Some(first.model.clone());
                     ui.set_transport_mode(0);
                     ui.set_target_ip(SharedString::from(first.ip.as_str()));
                     ui.set_target_port(SharedString::from(first.port.to_string()));
+                    ui.set_device_badge(SharedString::from(format!("Wi-Fi · {}", first.model)));
                     ui.set_hint_text(SharedString::from(format!(
                         "已自动发现手机：{} ({}:{})",
                         first.model, first.ip, first.port
@@ -220,13 +254,16 @@ pub fn run_ui(ipc_port: u16) {
     {
         let ipc = ipc.clone();
         let weak = app.as_weak();
+        let known_phone_name = Rc::clone(&known_phone_name);
         app.on_apply_usb_mode(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
             match ipc.setup_usb() {
                 Ok(model) => {
+                    *known_phone_name.borrow_mut() = Some(model.clone());
                     ui.set_transport_mode(1);
+                    ui.set_device_badge(SharedString::from(format!("USB · {model}")));
                     ui.set_error_text(SharedString::from(""));
                     ui.set_hint_text(SharedString::from(format!(
                         "USB 隧道已打通：{model}（已保留 Wi-Fi IP 供拔线自动回落）"
@@ -251,7 +288,8 @@ pub fn run_ui(ipc_port: u16) {
             if ui.get_is_streaming() {
                 let _ = ipc.stop();
                 ui.set_is_streaming(false);
-                ui.set_latency_text(SharedString::from(""));
+                ui.set_rtt_val(SharedString::from("-- ms"));
+                ui.set_loss_val(SharedString::from("0.0%"));
             } else {
                 push();
                 match ipc.start() {
@@ -296,46 +334,63 @@ pub fn run_ui(ipc_port: u16) {
         });
     }
 
-    // Fast UI telemetry poll (runs ONLY while window is open)
+    // Live UI telemetry + 12-bar VU meter (runs ONLY while window is open)
+    let tick_counter = Rc::new(Cell::new(0u32));
     let poll_timer = Timer::default();
     {
         let ipc = ipc.clone();
         let weak = app.as_weak();
-        poll_timer.start(TimerMode::Repeated, Duration::from_millis(140), move || {
+        let vu_model = Rc::clone(&vu_model);
+        let known_phone_name = Rc::clone(&known_phone_name);
+        let tick_counter = Rc::clone(&tick_counter);
+        poll_timer.start(TimerMode::Repeated, Duration::from_millis(90), move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            let t = tick_counter.get().wrapping_add(1);
+            tick_counter.set(t);
+
             match ipc.status() {
                 Ok(snap) => {
                     ui.set_is_streaming(snap.is_streaming);
                     ui.set_status_code(snap.status as i32);
                     ui.set_transport_mode(snap.transport as i32);
                     ui.set_power_mode(snap.power_mode as i32);
+
+                    let badge_text = match snap.status {
+                        StreamStatus::Stopped => "待机中",
+                        StreamStatus::Streaming => "推流中",
+                        StreamStatus::SilenceSleep => "静音休眠",
+                        StreamStatus::Error => "异常",
+                    };
+                    ui.set_status_badge(SharedString::from(badge_text));
+
                     let mode_tag = if snap.transport == TransportMode::UsbTcp {
                         "USB"
                     } else {
                         "Wi-Fi"
                     };
-                    let status_label = match snap.status {
-                        StreamStatus::Stopped => "已停止 · 待机中".to_string(),
-                        StreamStatus::Streaming => format!("正在通过 {mode_tag} 推流到手机"),
-                        StreamStatus::SilenceSleep => {
-                            format!("{mode_tag} 静音自动休眠 · 手机 0% 耗电")
-                        }
-                        StreamStatus::Error => "推流异常".to_string(),
-                    };
-                    ui.set_status_text(SharedString::from(status_label));
+                    let phone_label = known_phone_name
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| snap.target_ip.clone());
+                    ui.set_device_badge(SharedString::from(format!("{mode_tag} · {phone_label}")));
+
+                    ui.set_bitrate_val(SharedString::from(format!("{} kbps", snap.kbps)));
                     let khz = if snap.sample_rate > 0 {
                         snap.sample_rate as f32 / 1000.0
                     } else {
                         48.0
                     };
                     let ch = if snap.channels > 0 { snap.channels } else { 2 };
-                    ui.set_metric_text(SharedString::from(format!(
-                        "{} kbps · {:.1} kHz · {}ch",
-                        snap.kbps, khz, ch
-                    )));
-                    ui.set_peak_level(snap.peak);
+                    ui.set_format_val(SharedString::from(format!("{khz:.0} kHz · {ch}ch")));
+
+                    let active_vu = snap.status == StreamStatus::Streaming;
+                    let bars = compute_vu_bars(snap.peak, active_vu, t);
+                    for (i, v) in bars.into_iter().enumerate() {
+                        vu_model.set_row_data(i, v);
+                    }
+
                     if !snap.last_error.is_empty() {
                         ui.set_error_text(SharedString::from(snap.last_error));
                     }
@@ -357,15 +412,17 @@ pub fn run_ui(ipc_port: u16) {
                 return;
             };
             if !ui.get_is_streaming() {
-                ui.set_latency_text(SharedString::from(""));
+                ui.set_rtt_val(SharedString::from("-- ms"));
                 return;
             }
             if let Some((rtt_ms, loss_pct)) = ipc.ping() {
-                let buf_ms = PowerMode::from_u8(ui.get_power_mode() as u8).target_buffer_ms();
-                ui.set_latency_text(SharedString::from(format!(
-                    "链路 RTT: {} ms · 丢包率: {}% · 接收缓冲: {} ms",
-                    rtt_ms, loss_pct, buf_ms
-                )));
+                let rtt_str = if ui.get_transport_mode() == 1 {
+                    "<1 ms".to_string()
+                } else {
+                    format!("{rtt_ms} ms")
+                };
+                ui.set_rtt_val(SharedString::from(rtt_str));
+                ui.set_loss_val(SharedString::from(format!("{loss_pct}%")));
             }
         });
     }
