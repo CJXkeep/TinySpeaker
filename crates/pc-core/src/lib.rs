@@ -382,13 +382,15 @@ pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
     wasapi::list_render_devices().unwrap_or_default()
 }
 
-/// Auto-detect a true paired virtual audio cable render endpoint (VB-Cable / VoiceMeeter / VAC)
-/// that bridges WASAPI Render directly to a Windows Virtual Microphone capture device.
-/// Note: `Virtual Speakers for AudioRelay` is intentionally excluded because it is an output-only
-/// driver NOT connected to `Virtual Mic for AudioRelay`.
-pub fn find_preferred_virtual_mic_render_device() -> Option<AudioDeviceInfo> {
-    let devices = list_output_devices();
-    let patterns = [
+/// Returns `true` when `name` matches a true paired virtual audio cable render endpoint
+/// (VB-Cable / VoiceMeeter / Virtual Audio Cable) that feeds a corresponding Windows virtual mic.
+/// Excludes `AudioRelay` because its `Virtual Speakers` and `Virtual Mic` are separate drivers.
+pub fn is_true_virtual_cable_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    if lower.contains("audiorelay") {
+        return false;
+    }
+    const PATTERNS: [&str; 6] = [
         "cable input",
         "vb-audio",
         "voicemeeter input",
@@ -396,15 +398,28 @@ pub fn find_preferred_virtual_mic_render_device() -> Option<AudioDeviceInfo> {
         "voicemeeter vaio",
         "virtual audio cable",
     ];
-    for pat in patterns {
-        if let Some(found) = devices.iter().find(|d| {
-            let lower = d.name.to_lowercase();
-            lower.contains(pat) && !lower.contains("audiorelay")
-        }) {
-            return Some(found.clone());
-        }
+    PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+/// Auto-detect a true paired virtual audio cable render endpoint (VB-Cable / VoiceMeeter / VAC)
+/// that bridges WASAPI Render directly to a Windows Virtual Microphone capture device.
+pub fn find_preferred_virtual_mic_render_device() -> Option<AudioDeviceInfo> {
+    let devices = list_output_devices();
+    devices
+        .into_iter()
+        .find(|d| is_true_virtual_cable_name(&d.name))
+}
+
+/// Open an external HTTPS URL in the user's default system browser without flashing a console window.
+pub fn open_url_in_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = hidden_cmd("cmd").args(["/C", "start", "", url]).spawn();
     }
-    None
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+    }
 }
 
 /// Set up USB ADB reverse tunnel (`adb reverse tcp:<port> tcp:<port>`) for phone -> PC mic uplink.

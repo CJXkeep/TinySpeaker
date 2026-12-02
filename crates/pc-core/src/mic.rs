@@ -43,6 +43,29 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 #[cfg(windows)]
 use windows::core::PCWSTR;
 
+/// Output backend abstraction for Phone -> PC Microphone audio.
+///
+/// Today `WasapiVirtualCable` bridges directly into paired virtual audio cables (VB-Cable /
+/// VoiceMeeter) with zero custom kernel driver signing requirement, while `SoftwareMonitorOnly`
+/// allows live metering + built-in 3s record-and-playback self-test without any driver installed.
+///
+/// Future v1.0 roadmap: a dedicated WHQL-signed `TinySpeaker Microphone` WDK `sysvad` driver
+/// will implement `MicOutputSink` over shared memory / IOCTL so users get a single, uniquely
+/// named system microphone with zero third-party dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicSinkKind {
+    WasapiVirtualCable,
+    SoftwareMonitorOnly,
+    /// Reserved for future native WHQL-signed `TinySpeaker Microphone` kernel driver.
+    NativeTinySpeakerDriver,
+}
+
+/// Extensible sink trait for injecting processed mono 48 kHz PCM into a Windows virtual mic.
+pub trait MicOutputSink: Send {
+    fn kind(&self) -> MicSinkKind;
+    fn write_mono_i16(&mut self, sample_rate: u32, samples: &[i16]) -> Result<(), String>;
+}
+
 /// Configuration for the independent PC microphone receiver.
 #[derive(Debug, Clone)]
 pub struct MicConfig {

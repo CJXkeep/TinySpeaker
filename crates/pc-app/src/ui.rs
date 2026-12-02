@@ -89,6 +89,7 @@ pub fn run_ui(ipc_port: u16) {
                 let mut mic_names = vec![SharedString::from("自动匹配虚拟声卡 (VB-Cable / VoiceMeeter)")];
                 let mut selected_idx = 0i32;
                 let mut selected_mic_idx = 0i32;
+                let mut detected_cable_idx: Option<(i32, String)> = None;
                 for (i, d) in devs.iter().enumerate() {
                     let label = if d.is_default {
                         format!("{} (默认)", d.name)
@@ -103,6 +104,14 @@ pub fn run_ui(ipc_port: u16) {
                     if selected_mic_id.as_deref() == Some(d.id.as_str()) {
                         selected_mic_idx = (i + 1) as i32;
                     }
+                    if detected_cable_idx.is_none() && pc_core::is_true_virtual_cable_name(&d.name) {
+                        detected_cable_idx = Some(((i + 1) as i32, d.name.clone()));
+                    }
+                }
+                if selected_mic_idx == 0 {
+                    if let Some((idx, _)) = &detected_cable_idx {
+                        selected_mic_idx = *idx;
+                    }
                 }
                 *device_list.borrow_mut() = devs;
                 if let Some(ui) = weak.upgrade() {
@@ -110,6 +119,14 @@ pub fn run_ui(ipc_port: u16) {
                     ui.set_selected_device_idx(selected_idx);
                     ui.set_mic_device_names(ModelRc::new(VecModel::from(mic_names)));
                     ui.set_selected_mic_device_idx(selected_mic_idx);
+                    ui.set_mic_virtual_cable_ready(detected_cable_idx.is_some());
+                    if let Some((_, ref cable_name)) = detected_cable_idx {
+                        if selected_mic_id.is_none() {
+                            ui.set_hint_text(SharedString::from(format!(
+                                "已自动绑定虚拟声卡：{cable_name}（微信/会议请选对应的 CABLE Output / 虚拟麦）"
+                            )));
+                        }
+                    }
                 }
             }
         }
@@ -372,11 +389,6 @@ pub fn run_ui(ipc_port: u16) {
         });
     }
 
-    {
-        let load = load_devices.clone();
-        app.on_refresh_devices(move || load(None, None));
-    }
-
     let push_mic_config = {
         let ipc = ipc.clone();
         let weak = app.as_weak();
@@ -404,6 +416,15 @@ pub fn run_ui(ipc_port: u16) {
             }
         }
     };
+
+    {
+        let load = load_devices.clone();
+        let push_mic = push_mic_config.clone();
+        app.on_refresh_devices(move || {
+            load(None, None);
+            push_mic();
+        });
+    }
 
     {
         let push_mic = push_mic_config.clone();
@@ -437,6 +458,18 @@ pub fn run_ui(ipc_port: u16) {
                         ui.set_error_text(SharedString::from(e));
                     }
                 }
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        app.on_open_vbcable_page(move || {
+            pc_core::open_url_in_browser("https://vb-audio.com/Cable/");
+            if let Some(ui) = weak.upgrade() {
+                ui.set_hint_text(SharedString::from(
+                    "已打开 VB-Cable 官网，解压后以管理员身份安装，再点击「刷新」即可自动绑定",
+                ));
             }
         });
     }

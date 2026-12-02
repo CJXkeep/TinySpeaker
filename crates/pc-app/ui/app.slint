@@ -319,6 +319,7 @@ export component AppWindow inherits Window {
     in-out property <string> mic-port: "45680";
     in-out property <[string]> mic-device-names: ["自动匹配虚拟声卡 (VB-Cable / VoiceMeeter)"];
     in-out property <int> selected-mic-device-idx: 0;
+    in-out property <bool> mic-virtual-cable-ready: false;
     in-out property <float> mic-gain-percent: 100.0;
     in-out property <bool> mic-echo-suppress: true;
 
@@ -330,6 +331,7 @@ export component AppWindow inherits Window {
     callback toggle-stream();
     callback toggle-mic();
     callback test-mic();
+    callback open-vbcable-page();
     callback mic-config-changed();
     callback discover-phone();
     callback apply-usb-mode();
@@ -1225,18 +1227,50 @@ export component AppWindow inherits Window {
                                     spacing: 5px;
                                     HorizontalLayout {
                                         alignment: space-between;
-                                        Text {
-                                            text: "虚拟麦克风注入声卡（WASAPI Render）";
-                                            font-size: 12px;
-                                            font-weight: 600;
-                                            color: Theme.text-secondary;
-                                            vertical-alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "虚拟麦克风注入声卡";
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                color: Theme.text-secondary;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle {
+                                                height: 18px;
+                                                y: 5px;
+                                                border-radius: 9px;
+                                                background: root.mic-virtual-cable-ready ? Theme.green-soft : #332711;
+                                                border-width: 1px;
+                                                border-color: root.mic-virtual-cable-ready ? Theme.green : #8a6420;
+                                                HorizontalLayout {
+                                                    padding-left: 7px;
+                                                    padding-right: 7px;
+                                                    Text {
+                                                        text: root.mic-virtual-cable-ready ? "✓ 虚拟驱动就绪" : "未装虚拟声卡";
+                                                        font-size: 10px;
+                                                        font-weight: 600;
+                                                        color: root.mic-virtual-cable-ready ? Theme.green : #f5b942;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
                                         }
-                                        ActionBtn {
-                                            width: 68px;
-                                            compact: true;
-                                            label: "刷新";
-                                            clicked => { root.refresh-devices(); }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            if !root.mic-virtual-cable-ready : ActionBtn {
+                                                width: 96px;
+                                                compact: true;
+                                                primary: true;
+                                                label: "获取 VB-Cable";
+                                                clicked => { root.open-vbcable-page(); }
+                                            }
+                                            ActionBtn {
+                                                width: 58px;
+                                                compact: true;
+                                                label: "刷新";
+                                                clicked => { root.refresh-devices(); }
+                                            }
                                         }
                                     }
                                     ComboBox {
@@ -1245,7 +1279,9 @@ export component AppWindow inherits Window {
                                         selected => { root.mic-config-changed(); }
                                     }
                                     Text {
-                                        text: "提示：微信/会议调用需装免费 VB-Cable（注入选 CABLE Input，软件麦选 CABLE Output）；未装也可先点「试录 3 秒回放」听效果";
+                                        text: root.mic-virtual-cable-ready
+                                            ? "已就绪：微信/会议将输入设备选为「CABLE Output」或对应虚拟麦即可使用手机收音"
+                                            : "未安装 VB-Cable 也可直接点上方「试录 3 秒回放」听人声；安装后点「刷新」自动识别";
                                         font-size: 10px;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;
