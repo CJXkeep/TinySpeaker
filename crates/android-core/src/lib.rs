@@ -22,7 +22,7 @@ use oboe::{
     AudioStreamBuilder, AudioStreamSafe, DataCallbackResult, Output, PerformanceMode, SharingMode,
     Stereo, StreamState, Usage,
 };
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -145,7 +145,7 @@ fn open_oboe_stream(
         PowerMode::LowLatency => PerformanceMode::LowLatency,
     };
 
-    AudioStreamBuilder::default()
+    let res = AudioStreamBuilder::default()
         .set_direction::<Output>()
         .set_sharing_mode(SharingMode::Shared)
         .set_performance_mode(perf)
@@ -153,8 +153,23 @@ fn open_oboe_stream(
         .set_sample_rate(sample_rate as i32)
         .set_stereo()
         .set_i16()
-        .set_callback(OboeCallback::new(ring, muted))
-        .open_stream()
+        .set_callback(OboeCallback::new(Arc::clone(&ring), Arc::clone(&muted)))
+        .open_stream();
+
+    // If a device rejects >48kHz in PowerSaving mode, retry with PerformanceMode::None cleanly.
+    if res.is_err() && sample_rate > 48_000 {
+        return AudioStreamBuilder::default()
+            .set_direction::<Output>()
+            .set_sharing_mode(SharingMode::Shared)
+            .set_performance_mode(PerformanceMode::None)
+            .set_usage(Usage::Media)
+            .set_sample_rate(sample_rate as i32)
+            .set_stereo()
+            .set_i16()
+            .set_callback(OboeCallback::new(ring, muted))
+            .open_stream();
+    }
+    res
 }
 
 struct AudioPipeline {
@@ -182,7 +197,8 @@ impl AudioPipeline {
         packets_lost: Arc<AtomicU64>,
         active_transport: Arc<AtomicU32>,
     ) -> Self {
-        let ring = Arc::new(SpscRingBuffer::with_capacity(32_768));
+        // 65536 i16 samples = 128 KB (~340ms stereo @ 48kHz, ~170ms stereo @ 96kHz)
+        let ring = Arc::new(SpscRingBuffer::with_capacity(65_536));
         let stream =
             open_oboe_stream(48_000, initial_mode, Arc::clone(&ring), Arc::clone(&muted)).ok();
         state.store(STATE_SLEEPING, Ordering::Relaxed);
@@ -343,6 +359,8 @@ struct ReceiverRuntime {
     state: Arc<AtomicU32>,
     packets_rx: Arc<AtomicU64>,
     active_transport: Arc<AtomicU32>,
+    max_sample_rate: Arc<AtomicU32>,
+    output_label: Arc<Mutex<String>>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -440,7 +458,7 @@ fn handle_usb_tcp_client(
     }
 }
 
-/// Passive LAN discovery + on-demand RTT/loss ping responder (UDP 45679).
+/// Passive LAN discovery + on-demand RTT/loss/capability ping responder (UDP 45679 + USB TCP 45679).
 /// Sleeps completely idle until PC sends a probe; zero periodic wakeup.
 fn discovery_worker_loop(
     port: u16,
@@ -448,26 +466,70 @@ fn discovery_worker_loop(
     running: Arc<AtomicBool>,
     packets_rx: Arc<AtomicU64>,
     packets_lost: Arc<AtomicU64>,
+    max_sample_rate: Arc<AtomicU32>,
+    output_label: Arc<Mutex<String>>,
 ) {
-    let Ok(socket) = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)) else {
-        return;
-    };
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
-    let discover_reply = format!("{DISCOVER_RESP_PREFIX}{port}|{model}");
-    let discover_bytes = discover_reply.as_bytes();
+    let udp_sock = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)).ok();
+    if let Some(ref s) = udp_sock {
+        let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
+    }
+    // Also listen on loopback TCP 45679 so USB ADB mode (`adb forward tcp:45679 tcp:45679`)
+    // can query real hardware capabilities & packet loss even when Wi-Fi is turned off!
+    let tcp_listener = TcpListener::bind(("127.0.0.1", DISCOVERY_PORT)).ok();
+    if let Some(ref l) = tcp_listener {
+        let _ = l.set_nonblocking(true);
+    }
+
     let mut buf = [0u8; 96];
 
     while running.load(Ordering::Acquire) {
-        if let Ok((n, src)) = socket.recv_from(&mut buf) {
-            let msg = &buf[..n];
-            if msg.len() >= DISCOVER_REQ.len() && &msg[..DISCOVER_REQ.len()] == DISCOVER_REQ {
-                let _ = socket.send_to(discover_bytes, src);
-            } else if let Ok(text) = std::str::from_utf8(msg) {
-                if let Some(nonce) = text.strip_prefix(PING_PREFIX) {
-                    let rx = packets_rx.load(Ordering::Relaxed);
-                    let lost = packets_lost.load(Ordering::Relaxed);
-                    let pong = format!("{PONG_PREFIX}{}|{rx}|{lost}", nonce.trim());
-                    let _ = socket.send_to(pong.as_bytes(), src);
+        if let Some(ref s) = udp_sock {
+            if let Ok((n, src)) = s.recv_from(&mut buf) {
+                let msg = &buf[..n];
+                let max_sr = max_sample_rate.load(Ordering::Relaxed);
+                let label = output_label
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| "内置扬声器".to_string());
+                if msg.len() >= DISCOVER_REQ.len() && &msg[..DISCOVER_REQ.len()] == DISCOVER_REQ {
+                    let reply = format!("{DISCOVER_RESP_PREFIX}{port}|{model}|{max_sr}|{label}");
+                    let _ = s.send_to(reply.as_bytes(), src);
+                } else if let Ok(text) = std::str::from_utf8(msg) {
+                    if let Some(nonce) = text.strip_prefix(PING_PREFIX) {
+                        let rx = packets_rx.load(Ordering::Relaxed);
+                        let lost = packets_lost.load(Ordering::Relaxed);
+                        let pong =
+                            format!("{PONG_PREFIX}{}|{rx}|{lost}|{max_sr}|{label}", nonce.trim());
+                        let _ = s.send_to(pong.as_bytes(), src);
+                    }
+                }
+            }
+        } else {
+            thread::sleep(Duration::from_millis(200));
+        }
+
+        if let Some(ref l) = tcp_listener {
+            if let Ok((mut stream, _)) = l.accept() {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let mut tbuf = [0u8; 96];
+                if let Ok(n) = stream.read(&mut tbuf) {
+                    if let Ok(text) = std::str::from_utf8(&tbuf[..n]) {
+                        if let Some(nonce) = text.trim().strip_prefix(PING_PREFIX) {
+                            let rx = packets_rx.load(Ordering::Relaxed);
+                            let lost = packets_lost.load(Ordering::Relaxed);
+                            let max_sr = max_sample_rate.load(Ordering::Relaxed);
+                            let label = output_label
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_else(|_| "内置扬声器".to_string());
+                            let pong = format!(
+                                "{PONG_PREFIX}{}|{rx}|{lost}|{max_sr}|{label}\n",
+                                nonce.trim()
+                            );
+                            let _ = stream.write_all(pong.as_bytes());
+                        }
+                    }
                 }
             }
         }
@@ -505,6 +567,8 @@ pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeStart(
     let packets_rx = Arc::new(AtomicU64::new(0));
     let packets_lost = Arc::new(AtomicU64::new(0));
     let active_transport = Arc::new(AtomicU32::new(TRANSPORT_NONE));
+    let max_sample_rate = Arc::new(AtomicU32::new(48_000));
+    let output_label = Arc::new(Mutex::new("内置扬声器".to_string()));
 
     let mode = PowerMode::from_u8(power_mode as u8);
     let bind_port = (port as u16).max(1024);
@@ -551,9 +615,11 @@ pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeStart(
         let r = Arc::clone(&running);
         let rx = Arc::clone(&packets_rx);
         let lost = Arc::clone(&packets_lost);
+        let sr = Arc::clone(&max_sample_rate);
+        let lbl = Arc::clone(&output_label);
         if let Ok(h) = thread::Builder::new()
             .name("audio-sock-disc".to_string())
-            .spawn(move || discovery_worker_loop(bind_port, model, r, rx, lost))
+            .spawn(move || discovery_worker_loop(bind_port, model, r, rx, lost, sr, lbl))
         {
             workers.push(h);
         }
@@ -569,9 +635,33 @@ pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeStart(
         state,
         packets_rx,
         active_transport,
+        max_sample_rate,
+        output_label,
         workers,
     });
     JNI_TRUE
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeSetOutputCapability(
+    mut env: JNIEnv,
+    _class: JClass,
+    max_rate: jint,
+    label: JString,
+) {
+    let text = env
+        .get_string(&label)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "内置扬声器".to_string());
+    if let Ok(guard) = runtime_lock().lock() {
+        if let Some(rt) = guard.as_ref() {
+            rt.max_sample_rate
+                .store((max_rate as u32).clamp(24_000, 192_000), Ordering::Relaxed);
+            if let Ok(mut g) = rt.output_label.lock() {
+                *g = text;
+            }
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

@@ -11,13 +11,15 @@ pub const MAGIC: [u8; 4] = *b"ASCK";
 /// Discovery probe magic sent by PC via LAN UDP broadcast (zero periodic radio wakeup on Android).
 pub const DISCOVER_REQ: &[u8] = b"ASCK_DISCOVER_V1";
 
-/// Discovery reply prefix sent by Android receiver: `ASCK_HERE_V1|<port>|<model>`
+/// Discovery reply prefix sent by Android receiver:
+/// `ASCK_HERE_V1|<port>|<model>[|<max_sr>|<output_label>]`
 pub const DISCOVER_RESP_PREFIX: &str = "ASCK_HERE_V1|";
 
-/// On-demand RTT/loss ping prefix sent by PC ONLY while UI is open: `ASCK_PING|<nonce_us>`
+/// On-demand RTT/loss/capability ping prefix sent by PC ONLY while UI is open: `ASCK_PING|<nonce_us>`
 pub const PING_PREFIX: &str = "ASCK_PING|";
 
-/// Pong reply prefix from Android: `ASCK_PONG|<nonce_us>|<rx_pkts>|<lost_pkts>`
+/// Pong reply prefix from Android:
+/// `ASCK_PONG|<nonce_us>|<rx_pkts>|<lost_pkts>[|<max_sr>|<output_label>]`
 pub const PONG_PREFIX: &str = "ASCK_PONG|";
 
 /// UDP port used exclusively for passive LAN device discovery.
@@ -206,24 +208,73 @@ impl PacketHeader {
     }
 }
 
-/// Parse an Android LAN discovery response `ASCK_HERE_V1|<port>|<model>`.
-pub fn parse_discover_response(data: &[u8]) -> Option<(u16, String)> {
-    let text = core::str::from_utf8(data).ok()?;
-    let rest = text.strip_prefix(DISCOVER_RESP_PREFIX)?;
-    let (port_str, model) = rest.split_once('|')?;
-    let port = port_str.parse::<u16>().ok()?;
-    Some((port, model.trim().to_string()))
+/// Parsed Android LAN discovery response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoverInfo {
+    pub port: u16,
+    pub model: String,
+    pub max_sample_rate: u32,
+    pub output_label: String,
 }
 
-/// Parse an Android RTT/loss pong `ASCK_PONG|<nonce_us>|<rx_pkts>|<lost_pkts>`.
-pub fn parse_pong_response(data: &[u8]) -> Option<(u64, u64, u64)> {
+/// Parsed Android on-demand telemetry pong response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PongInfo {
+    pub nonce: u64,
+    pub rx_packets: u64,
+    pub lost_packets: u64,
+    pub max_sample_rate: u32,
+    pub output_label: String,
+}
+
+/// Parse an Android LAN discovery response `ASCK_HERE_V1|<port>|<model>[|<max_sr>|<output_label>]`.
+pub fn parse_discover_response(data: &[u8]) -> Option<DiscoverInfo> {
+    let text = core::str::from_utf8(data).ok()?;
+    let rest = text.strip_prefix(DISCOVER_RESP_PREFIX)?;
+    let mut parts = rest.split('|');
+    let port = parts.next()?.parse::<u16>().ok()?;
+    let model = parts.next()?.trim().to_string();
+    let max_sample_rate = parts
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(48_000);
+    let output_label = parts
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "内置扬声器".to_string());
+    Some(DiscoverInfo {
+        port,
+        model,
+        max_sample_rate,
+        output_label,
+    })
+}
+
+/// Parse an Android RTT/loss/capability pong `ASCK_PONG|<nonce_us>|<rx>|<lost>[|<max_sr>|<output_label>]`.
+pub fn parse_pong_response(data: &[u8]) -> Option<PongInfo> {
     let text = core::str::from_utf8(data).ok()?;
     let rest = text.strip_prefix(PONG_PREFIX)?;
     let mut parts = rest.split('|');
     let nonce = parts.next()?.parse::<u64>().ok()?;
-    let rx = parts.next()?.parse::<u64>().ok()?;
-    let lost = parts.next()?.parse::<u64>().ok()?;
-    Some((nonce, rx, lost))
+    let rx_packets = parts.next()?.parse::<u64>().ok()?;
+    let lost_packets = parts.next()?.parse::<u64>().ok()?;
+    let max_sample_rate = parts
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(48_000);
+    let output_label = parts
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "内置扬声器".to_string());
+    Some(PongInfo {
+        nonce,
+        rx_packets,
+        lost_packets,
+        max_sample_rate,
+        output_label,
+    })
 }
 
 /// Apply software gain (50..=200%) with smooth cubic soft-clipping to prevent harsh digital distortion.
@@ -303,17 +354,23 @@ mod tests {
 
     #[test]
     fn discover_response_parsing() {
-        let raw = b"ASCK_HERE_V1|45678|OPPO PKB110";
-        assert_eq!(
-            parse_discover_response(raw),
-            Some((45678, "OPPO PKB110".to_string()))
-        );
+        let raw = b"ASCK_HERE_V1|45678|OPPO PKB110|96000|USB DAC";
+        let info = parse_discover_response(raw).unwrap();
+        assert_eq!(info.port, 45678);
+        assert_eq!(info.model, "OPPO PKB110");
+        assert_eq!(info.max_sample_rate, 96_000);
+        assert_eq!(info.output_label, "USB DAC");
     }
 
     #[test]
     fn pong_response_parsing_and_soft_clip() {
-        let raw = b"ASCK_PONG|987654|1200|3";
-        assert_eq!(parse_pong_response(raw), Some((987654, 1200, 3)));
+        let raw = b"ASCK_PONG|987654|1200|3|96000|Wired";
+        let pong = parse_pong_response(raw).unwrap();
+        assert_eq!(pong.nonce, 987654);
+        assert_eq!(pong.rx_packets, 1200);
+        assert_eq!(pong.lost_packets, 3);
+        assert_eq!(pong.max_sample_rate, 96_000);
+        assert_eq!(pong.output_label, "Wired");
         assert_eq!(apply_gain_soft_clip(0.0, 1.5), 0);
         assert_eq!(apply_gain_soft_clip(2.0, 2.0), 32767);
         assert_eq!(apply_gain_soft_clip(-2.0, 2.0), -32767);

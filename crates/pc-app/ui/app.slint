@@ -165,6 +165,7 @@ component SelectTile inherits Rectangle {
 component ChoiceChip inherits Rectangle {
     in property <string> label;
     in property <bool> active;
+    in property <bool> dimmed: false;
     callback clicked();
 
     height: 26px;
@@ -183,7 +184,7 @@ component ChoiceChip inherits Rectangle {
         text: root.label;
         font-size: 11px;
         font-weight: active ? 600 : 400;
-        color: active ? #ffffff : Theme.text-secondary;
+        color: active ? #ffffff : (dimmed ? Theme.text-muted : Theme.text-secondary);
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -298,8 +299,10 @@ export component AppWindow inherits Window {
     in-out property <int> selected-device-idx: 0;
     in-out property <int> power-mode: 0;
     in-out property <int> codec-mode: 0;
-    in-out property <int> sample-rate-idx: 0; // 0=Auto(<=48k), 1=48000, 2=44100, 3=24000
+    in-out property <int> sample-rate-idx: 0; // 0=Auto(<=48k), 1=48000, 2=44100, 3=24000, 4=96000
     in-out property <int> channel-mode: 2;    // 2=Stereo, 1=Mono
+    in-out property <int> phone-max-sr: 48000;
+    in-out property <string> phone-output-cap: "等待检测手机音频硬件...";
     in-out property <float> gain-percent: 100.0;
     in-out property <bool> usb-prefer: true;
     in-out property <bool> auto-stream: false;
@@ -923,38 +926,63 @@ export component AppWindow inherits Window {
                                         padding: 10px;
                                         spacing: 6px;
 
-                                        Text {
-                                            text: "音频规格（采样率与声道）";
-                                            font-size: 12px;
-                                            font-weight: 600;
-                                            color: Theme.text-primary;
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "音频规格（采样率与声道）";
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                color: Theme.text-primary;
+                                            }
+                                            Text {
+                                                text: root.phone-output-cap;
+                                                font-size: 10px;
+                                                font-weight: 600;
+                                                color: root.phone-max-sr >= 96000 ? Theme.green : Theme.accent-bright;
+                                                vertical-alignment: center;
+                                            }
                                         }
 
                                         HorizontalLayout {
-                                            spacing: 6px;
+                                            spacing: 5px;
                                             ChoiceChip {
                                                 horizontal-stretch: 1;
-                                                label: "自动 ≤48k";
+                                                label: "自动";
                                                 active: root.sample-rate-idx == 0;
                                                 clicked => { root.sample-rate-idx = 0; root.config-changed(); }
                                             }
                                             ChoiceChip {
                                                 horizontal-stretch: 1;
-                                                label: "48 kHz";
+                                                label: "48k";
                                                 active: root.sample-rate-idx == 1;
                                                 clicked => { root.sample-rate-idx = 1; root.config-changed(); }
                                             }
                                             ChoiceChip {
                                                 horizontal-stretch: 1;
-                                                label: "44.1 kHz";
+                                                label: "44.1k";
                                                 active: root.sample-rate-idx == 2;
                                                 clicked => { root.sample-rate-idx = 2; root.config-changed(); }
                                             }
                                             ChoiceChip {
                                                 horizontal-stretch: 1;
-                                                label: "24 kHz 省流";
+                                                label: "24k 省流";
                                                 active: root.sample-rate-idx == 3;
                                                 clicked => { root.sample-rate-idx = 3; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: root.phone-max-sr >= 96000 ? "96k Hi-Res" : "96k (需耳机)";
+                                                active: root.sample-rate-idx == 4;
+                                                dimmed: root.phone-max-sr < 96000;
+                                                clicked => {
+                                                    if (root.phone-max-sr >= 96000) {
+                                                        root.sample-rate-idx = 4;
+                                                        root.config-changed();
+                                                    } else {
+                                                        root.error-text = "";
+                                                        root.hint-text = "检测到手机当前为 48 kHz 输出，插入有线耳机或 USB DAC 后将自动解锁 96 kHz Hi-Res";
+                                                    }
+                                                }
                                             }
                                         }
 

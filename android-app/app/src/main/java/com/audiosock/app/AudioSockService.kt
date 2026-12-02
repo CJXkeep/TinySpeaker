@@ -9,6 +9,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
@@ -44,6 +46,16 @@ class AudioSockService : Service() {
     private var focusRequest: AudioFocusRequest? = null
     private var currentPort: Int = 45678
     private var focusLostMuted: Boolean = false
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            pushHardwareCapability()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            pushHardwareCapability()
+        }
+    }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -96,6 +108,10 @@ class AudioSockService : Service() {
                 requestAudioFocus()
                 val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                 isRunning = NativeAudioEngine.nativeStart(currentPort, mode, model)
+                if (isRunning) {
+                    audioManager?.registerAudioDeviceCallback(deviceCallback, null)
+                    pushHardwareCapability()
+                }
                 updateQuickSettingsTile()
                 if (!isRunning) {
                     abandonAudioFocus()
@@ -142,7 +158,13 @@ class AudioSockService : Service() {
         }
     }
 
+    private fun pushHardwareCapability() {
+        val cap = AudioHardwareProbe.detect(audioManager)
+        NativeAudioEngine.nativeSetOutputCapability(cap.maxSampleRate, cap.outputLabel)
+    }
+
     private fun stopReceiver() {
+        audioManager?.unregisterAudioDeviceCallback(deviceCallback)
         NativeAudioEngine.nativeStop()
         abandonAudioFocus()
         isRunning = false
@@ -153,6 +175,7 @@ class AudioSockService : Service() {
     }
 
     override fun onDestroy() {
+        audioManager?.unregisterAudioDeviceCallback(deviceCallback)
         NativeAudioEngine.nativeStop()
         abandonAudioFocus()
         isRunning = false

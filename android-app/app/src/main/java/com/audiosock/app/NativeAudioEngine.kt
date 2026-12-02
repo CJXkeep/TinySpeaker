@@ -25,6 +25,7 @@ object NativeAudioEngine {
     external fun nativeStart(port: Int, powerMode: Int, deviceModel: String): Boolean
     external fun nativeStop()
     external fun nativeSetMuted(muted: Boolean)
+    external fun nativeSetOutputCapability(maxRate: Int, label: String)
     external fun nativeGetState(): Int
     external fun nativeGetTransport(): Int
     external fun nativeGetPacketsReceived(): Long

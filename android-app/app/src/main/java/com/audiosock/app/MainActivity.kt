@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -159,21 +160,24 @@ class MainActivity : Activity() {
             else -> "等待 PC 端连接"
         }
 
+        val cap = AudioHardwareProbe.detect(getSystemService(AudioManager::class.java))
+        val capHint = "${cap.outputLabel} · 原生上限 ${cap.maxSampleRate / 1000} kHz"
+
         when (state) {
             NativeAudioEngine.STATE_PLAYING -> {
                 setDotColor("#3FB950")
                 tvStatus.text = "正在播放电脑音频"
-                tvSubStatus.text = "$transportTag · 已接收 $pkts 帧"
+                tvSubStatus.text = "$transportTag · $capHint · 已收 $pkts 帧"
             }
             NativeAudioEngine.STATE_SLEEPING -> {
                 setDotColor("#60CDFF")
                 tvStatus.text = "静音休眠待机中"
-                tvSubStatus.text = "$transportTag · 音频硬件已挂起 (已收 $pkts 帧)"
+                tvSubStatus.text = "$transportTag · $capHint (已收 $pkts 帧)"
             }
             else -> {
                 setDotColor("#6E7681")
                 tvStatus.text = "未启动"
-                tvSubStatus.text = "下拉快捷磁贴「电脑音箱」也可一键开关"
+                tvSubStatus.text = "$capHint · 下拉磁贴「电脑音箱」也可一键开关"
             }
         }
 

@@ -18,6 +18,7 @@ if (-not $env:ANDROID_NDK_HOME) {
 $GradleBin = "$env:LOCALAPPDATA\Gradle\gradle-8.11.1\bin\gradle.bat"
 if (-not (Test-Path $GradleBin)) { $GradleBin = "gradle" }
 $env:Path = "$env:JAVA_HOME\bin;$env:USERPROFILE\.cargo\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
+$env:GRADLE_OPTS = "-Xmx128m -XX:+UseSerialGC"
 
 Write-Host "[1/4] Running Rust workspace unit tests..." -ForegroundColor Cyan
 Push-Location $RepoRoot

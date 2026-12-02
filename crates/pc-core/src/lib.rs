@@ -30,6 +30,17 @@ pub struct DiscoveredPhone {
     pub ip: String,
     pub port: u16,
     pub model: String,
+    pub max_sample_rate: u32,
+    pub output_label: String,
+}
+
+/// Live telemetry & hardware capability returned by on-demand ping.
+#[derive(Debug, Clone)]
+pub struct PhoneTelemetry {
+    pub rtt_ms: u32,
+    pub loss_pct: f32,
+    pub max_sample_rate: u32,
+    pub output_label: String,
 }
 
 /// Configuration for the PC audio streamer.
@@ -140,7 +151,7 @@ impl StreamConfig {
                     "target_sample_rate" => {
                         if let Ok(sr) = val.parse::<u32>() {
                             cfg.target_sample_rate = match sr {
-                                48_000 | 44_100 | 24_000 => sr,
+                                96_000 | 48_000 | 44_100 | 24_000 => sr,
                                 _ => 0,
                             };
                         }
@@ -401,10 +412,16 @@ pub fn discover_lan_phones(timeout_ms: u64) -> Vec<DiscoveredPhone> {
         match sock.recv_from(&mut buf) {
             Ok((n, src)) => {
                 if let IpAddr::V4(v4) = src.ip() {
-                    if let Some((port, model)) = parse_discover_response(&buf[..n]) {
+                    if let Some(info) = parse_discover_response(&buf[..n]) {
                         let ip = v4.to_string();
                         if !found.iter().any(|p| p.ip == ip) {
-                            found.push(DiscoveredPhone { ip, port, model });
+                            found.push(DiscoveredPhone {
+                                ip,
+                                port: info.port,
+                                model: info.model,
+                                max_sample_rate: info.max_sample_rate,
+                                output_label: info.output_label,
+                            });
                         }
                     }
                 }
@@ -482,38 +499,66 @@ pub fn setup_usb_adb_tunnel(port: u16) -> Result<String, String> {
         return Err(format!("adb forward 失败: {}", err.trim()));
     }
 
+    // Best-effort forward of telemetry/capability port 45679 so USB mode also reads real hardware rates.
+    let disc_spec = format!("tcp:{DISCOVERY_PORT}");
+    let _ = hidden_cmd(&adb)
+        .args(["forward", &disc_spec, &disc_spec])
+        .output();
+
     Ok(model)
 }
 
-/// On-demand RTT & packet-loss probe sent ONLY while the PC UI window is open.
-/// Returns `(rtt_ms, loss_percent)` from the Android receiver's passive port `45679`.
-pub fn probe_phone_telemetry(target_ip: &str) -> Option<(u32, f32)> {
-    let ip = target_ip.trim();
-    if ip.is_empty() || ip == "127.0.0.1" {
-        return None;
-    }
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(220)));
+/// On-demand RTT, packet-loss, and audio hardware capability probe sent ONLY while PC UI is open.
+pub fn probe_phone_telemetry(target_ip: &str, is_usb: bool) -> Option<PhoneTelemetry> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
 
     let start = Instant::now();
     let nonce = start.elapsed().as_nanos() as u64 ^ 0xA5C0_1234;
-    let msg = format!("{PING_PREFIX}{nonce}");
-    sock.send_to(msg.as_bytes(), (ip, DISCOVERY_PORT)).ok()?;
+    let msg = format!("{PING_PREFIX}{nonce}\n");
 
-    let mut buf = [0u8; 128];
-    let (n, _) = sock.recv_from(&mut buf).ok()?;
+    let mut buf = [0u8; 160];
+    let n = if is_usb {
+        let addr = SocketAddr::from(([127, 0, 0, 1], DISCOVERY_PORT));
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(200)).ok()?;
+        let _ = s.set_read_timeout(Some(Duration::from_millis(220)));
+        s.write_all(msg.as_bytes()).ok()?;
+        s.read(&mut buf).ok()?
+    } else {
+        let ip = target_ip.trim();
+        if ip.is_empty() || ip == "127.0.0.1" {
+            return None;
+        }
+        let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(220)));
+        sock.send_to(msg.trim_end().as_bytes(), (ip, DISCOVERY_PORT))
+            .ok()?;
+        let (len, _) = sock.recv_from(&mut buf).ok()?;
+        len
+    };
+
     let rtt_ms = start.elapsed().as_millis().max(1) as u32;
-    let (resp_nonce, rx, lost) = parse_pong_response(&buf[..n])?;
-    if resp_nonce != nonce {
+    let pong = parse_pong_response(
+        std::str::from_utf8(&buf[..n])
+            .ok()?
+            .trim()
+            .as_bytes(),
+    )?;
+    if pong.nonce != nonce {
         return None;
     }
-    let total = rx.saturating_add(lost);
+    let total = pong.rx_packets.saturating_add(pong.lost_packets);
     let loss_pct = if total > 0 {
-        (lost as f32 * 100.0) / (total as f32)
+        (pong.lost_packets as f32 * 100.0) / (total as f32)
     } else {
         0.0
     };
-    Some((rtt_ms, loss_pct))
+    Some(PhoneTelemetry {
+        rtt_ms,
+        loss_pct,
+        max_sample_rate: pong.max_sample_rate,
+        output_label: pong.output_label,
+    })
 }
 
 /// Trim process working set on Windows (similar to Tools3000 idle memory optimization).

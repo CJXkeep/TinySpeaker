@@ -150,6 +150,10 @@ fn handle_connection(
                 resp.push_str(&p.port.to_string());
                 resp.push('|');
                 resp.push_str(&sanitize(&p.model));
+                resp.push('|');
+                resp.push_str(&p.max_sample_rate.to_string());
+                resp.push('|');
+                resp.push_str(&sanitize(&p.output_label));
             }
             resp.push('\n');
             resp
@@ -159,10 +163,17 @@ fn handle_connection(
                 let guard = state.lock().unwrap();
                 (guard.config.target_ip.clone(), guard.config.transport)
             };
-            if transport == TransportMode::UsbTcp {
-                "OK\t1\t0.0\n".to_string()
-            } else if let Some((rtt, loss)) = pc_core::probe_phone_telemetry(&ip) {
-                format!("OK\t{rtt}\t{loss:.1}\n")
+            let is_usb = transport == TransportMode::UsbTcp;
+            if let Some(tel) = pc_core::probe_phone_telemetry(&ip, is_usb) {
+                format!(
+                    "OK\t{}\t{:.1}\t{}\t{}\n",
+                    tel.rtt_ms,
+                    tel.loss_pct,
+                    tel.max_sample_rate,
+                    sanitize(&tel.output_label),
+                )
+            } else if is_usb {
+                "OK\t1\t0.0\t48000\t内置扬声器\n".to_string()
             } else {
                 "ERR\ttimeout\n".to_string()
             }
@@ -211,7 +222,7 @@ fn handle_connection(
             }
             if let Ok(rate) = sr.parse::<u32>() {
                 guard.config.target_sample_rate = match rate {
-                    48_000 | 44_100 | 24_000 => rate,
+                    96_000 | 48_000 | 44_100 | 24_000 => rate,
                     _ => 0,
                 };
             }
@@ -397,17 +408,29 @@ impl IpcClient {
                     ip: cols[0].to_string(),
                     port: cols[1].parse().unwrap_or(audio_proto::DEFAULT_PORT),
                     model: cols[2].to_string(),
+                    max_sample_rate: cols.get(3).and_then(|s| s.parse().ok()).unwrap_or(48_000),
+                    output_label: cols
+                        .get(4)
+                        .map(|s| (*s).to_string())
+                        .unwrap_or_else(|| "内置扬声器".to_string()),
                 });
             }
         }
         Ok(out)
     }
 
-    pub fn ping(&self) -> Option<(u32, String)> {
+    pub fn ping(&self) -> Option<(u32, String, u32, String)> {
         let resp = self.send_cmd("PING").ok()?;
         let parts: Vec<&str> = resp.split('\t').collect();
         if parts.first() == Some(&"OK") && parts.len() >= 3 {
-            Some((parts[1].parse().unwrap_or(0), parts[2].to_string()))
+            let rtt = parts[1].parse().unwrap_or(0);
+            let loss = parts[2].to_string();
+            let max_sr = parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(48_000);
+            let label = parts
+                .get(4)
+                .map(|s| (*s).to_string())
+                .unwrap_or_else(|| "内置扬声器".to_string());
+            Some((rtt, loss, max_sr, label))
         } else {
             None
         }

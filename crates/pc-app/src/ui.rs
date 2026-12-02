@@ -118,6 +118,7 @@ pub fn run_ui(ipc_port: u16) {
             48_000 => 1,
             44_100 => 2,
             24_000 => 3,
+            96_000 => 4,
             _ => 0,
         });
         app.set_channel_mode(snap.target_channels.clamp(1, 2) as i32);
@@ -165,6 +166,7 @@ pub fn run_ui(ipc_port: u16) {
                 1 => 48_000,
                 2 => 44_100,
                 3 => 24_000,
+                4 => 96_000,
                 _ => 0,
             };
             let target_ch = ui.get_channel_mode().clamp(1, 2) as u8;
@@ -272,9 +274,15 @@ pub fn run_ui(ipc_port: u16) {
                     ui.set_target_ip(SharedString::from(first.ip.as_str()));
                     ui.set_target_port(SharedString::from(first.port.to_string()));
                     ui.set_device_badge(SharedString::from(format!("Wi-Fi · {}", first.model)));
+                    ui.set_phone_max_sr(first.max_sample_rate as i32);
+                    ui.set_phone_output_cap(SharedString::from(format!(
+                        "{} · 上限 {} kHz",
+                        first.output_label,
+                        first.max_sample_rate / 1000
+                    )));
                     ui.set_hint_text(SharedString::from(format!(
-                        "已自动发现手机：{} ({}:{})",
-                        first.model, first.ip, first.port
+                        "已自动发现手机：{} ({}:{}) · {}",
+                        first.model, first.ip, first.port, first.output_label
                     )));
                     push();
                 }
@@ -442,7 +450,7 @@ pub fn run_ui(ipc_port: u16) {
         });
     }
 
-    // On-demand 1 Hz RTT/loss ping (completely stops the instant the UI window closes -> 0 idle power)
+    // On-demand 1 Hz RTT/loss & hardware capability ping (stops immediately when UI closes -> 0 idle power)
     let ping_timer = Timer::default();
     {
         let ipc = ipc.clone();
@@ -451,18 +459,28 @@ pub fn run_ui(ipc_port: u16) {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if !ui.get_is_streaming() {
-                ui.set_rtt_val(SharedString::from("-- ms"));
-                return;
-            }
-            if let Some((rtt_ms, loss_pct)) = ipc.ping() {
-                let rtt_str = if ui.get_transport_mode() == 1 {
-                    "<1 ms".to_string()
+            if let Some((rtt_ms, loss_pct, max_sr, label)) = ipc.ping() {
+                ui.set_phone_max_sr(max_sr as i32);
+                let cap_str = if max_sr >= 96_000 {
+                    format!("{label} · 支持 96 kHz Hi-Res")
                 } else {
-                    format!("{rtt_ms} ms")
+                    format!("{label} · 原生上限 {} kHz", max_sr / 1000)
                 };
-                ui.set_rtt_val(SharedString::from(rtt_str));
-                ui.set_loss_val(SharedString::from(format!("{loss_pct}%")));
+                ui.set_phone_output_cap(SharedString::from(cap_str));
+
+                if ui.get_is_streaming() {
+                    let rtt_str = if ui.get_transport_mode() == 1 {
+                        "<1 ms".to_string()
+                    } else {
+                        format!("{rtt_ms} ms")
+                    };
+                    ui.set_rtt_val(SharedString::from(rtt_str));
+                    ui.set_loss_val(SharedString::from(format!("{loss_pct}%")));
+                } else {
+                    ui.set_rtt_val(SharedString::from("-- ms"));
+                }
+            } else if !ui.get_is_streaming() {
+                ui.set_rtt_val(SharedString::from("-- ms"));
             }
         });
     }

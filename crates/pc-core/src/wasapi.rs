@@ -497,7 +497,7 @@ fn run_loopback_session(
 
         let raw_sample_rate = (*wfx_ptr).nSamplesPerSec;
         let sample_rate = match config.target_sample_rate {
-            48_000 | 44_100 | 24_000 => config.target_sample_rate,
+            96_000 | 48_000 | 44_100 | 24_000 => config.target_sample_rate,
             _ => {
                 if raw_sample_rate > 48_000 {
                     48_000
