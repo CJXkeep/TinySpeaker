@@ -384,10 +384,11 @@ pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
 
 /// Returns `true` when `name` matches a true paired virtual audio cable render endpoint
 /// (VB-Cable / VoiceMeeter / Virtual Audio Cable) that feeds a corresponding Windows virtual mic.
-/// Excludes `AudioRelay` because its `Virtual Speakers` and `Virtual Mic` are separate drivers.
+/// Excludes `AudioRelay` (output-only) and `16 Ch` studio pins (which often collide with the
+/// standard 2ch VB-Cable endpoint with `AUDCLNT_E_DEVICE_IN_USE` / `0x8889000A`).
 pub fn is_true_virtual_cable_name(name: &str) -> bool {
     let lower = name.to_lowercase();
-    if lower.contains("audiorelay") {
+    if lower.contains("audiorelay") || lower.contains("16 ch") || lower.contains("16ch") {
         return false;
     }
     const PATTERNS: [&str; 6] = [

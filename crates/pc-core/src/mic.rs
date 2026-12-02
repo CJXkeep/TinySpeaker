@@ -751,49 +751,13 @@ fn run_wasapi_mic_renderer(
             .GetDevice(PCWSTR(wide.as_ptr()))
             .map_err(|e| format!("无法打开虚拟麦克风渲染设备: {e}"))?;
 
-        let audio_client: IAudioClient = device
-            .Activate(CLSCTX_ALL, None)
-            .map_err(|e| format!("IAudioClient activate failed: {e}"))?;
-
-        let wfx_ptr = audio_client
-            .GetMixFormat()
-            .map_err(|e| format!("GetMixFormat failed: {e}"))?;
-
-        let dst_rate = (*wfx_ptr).nSamplesPerSec;
-        let dst_channels = (*wfx_ptr).nChannels as usize;
-        let fmt = detect_render_format(wfx_ptr)?;
-
-        // 40ms shared render buffer for low-latency voice
-        let init_res = audio_client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            400_000,
-            0,
-            wfx_ptr,
-            None,
-        );
-        CoTaskMemFree(Some(wfx_ptr as *const _));
-        init_res.map_err(|e| format!("Mic WASAPI Initialize failed: {e}"))?;
+        let (audio_client, dst_rate, dst_channels, fmt, event_opt) =
+            init_shared_render_client(&device, "虚拟声卡")?;
+        let _ev = event_opt.map(HandleGuard);
 
         let buffer_frames = audio_client
             .GetBufferSize()
             .map_err(|e| format!("GetBufferSize failed: {e}"))?;
-
-        let event: HANDLE = CreateEventW(None, false, false, PCWSTR::null())
-            .map_err(|e| format!("CreateEventW failed: {e}"))?;
-        struct HandleGuard(HANDLE);
-        impl Drop for HandleGuard {
-            fn drop(&mut self) {
-                unsafe {
-                    let _ = CloseHandle(self.0);
-                }
-            }
-        }
-        let _ev = HandleGuard(event);
-
-        audio_client
-            .SetEventHandle(event)
-            .map_err(|e| format!("SetEventHandle failed: {e}"))?;
 
         let render_client: IAudioRenderClient = audio_client
             .GetService()
@@ -809,7 +773,12 @@ fn run_wasapi_mic_renderer(
         let mut next_sample = 0.0f32;
 
         while running.load(Ordering::Acquire) {
-            let wait = WaitForSingleObject(event, 40);
+            let ready = if let Some(ev) = event_opt {
+                WaitForSingleObject(ev, 40) == WAIT_OBJECT_0
+            } else {
+                thread::sleep(Duration::from_millis(10));
+                true
+            };
             let now_ms = epoch.elapsed().as_millis() as u64;
             let last_ms = last_rx_ms.load(Ordering::Relaxed);
             if last_ms > 0 && now_ms.saturating_sub(last_ms) > 1500 {
@@ -819,7 +788,7 @@ fn run_wasapi_mic_renderer(
                 stats.peak_permille.store(0, Ordering::Relaxed);
             }
 
-            if wait != WAIT_OBJECT_0 {
+            if !ready {
                 continue;
             }
 
@@ -962,48 +931,13 @@ fn play_mono_pcm_wasapi(
         }
         let device = device.ok_or_else(|| "未找到可用于回放的音频输出设备".to_string())?;
 
-        let audio_client: IAudioClient = device
-            .Activate(CLSCTX_ALL, None)
-            .map_err(|e| format!("无法打开回放设备: {e}"))?;
-
-        let wfx_ptr = audio_client
-            .GetMixFormat()
-            .map_err(|e| format!("GetMixFormat failed: {e}"))?;
-
-        let dst_rate = (*wfx_ptr).nSamplesPerSec.max(8_000);
-        let dst_channels = (*wfx_ptr).nChannels as usize;
-        let fmt = detect_render_format(wfx_ptr)?;
-
-        let init_res = audio_client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            400_000,
-            0,
-            wfx_ptr,
-            None,
-        );
-        CoTaskMemFree(Some(wfx_ptr as *const _));
-        init_res.map_err(|e| format!("回放 WASAPI 初始化失败: {e}"))?;
+        let (audio_client, dst_rate, dst_channels, fmt, event_opt) =
+            init_shared_render_client(&device, "回放设备")?;
+        let _ev = event_opt.map(HandleGuard);
 
         let buffer_frames = audio_client
             .GetBufferSize()
             .map_err(|e| format!("GetBufferSize failed: {e}"))?;
-
-        let event: HANDLE = CreateEventW(None, false, false, PCWSTR::null())
-            .map_err(|e| format!("CreateEventW failed: {e}"))?;
-        struct HandleGuard(HANDLE);
-        impl Drop for HandleGuard {
-            fn drop(&mut self) {
-                unsafe {
-                    let _ = CloseHandle(self.0);
-                }
-            }
-        }
-        let _ev = HandleGuard(event);
-
-        audio_client
-            .SetEventHandle(event)
-            .map_err(|e| format!("SetEventHandle failed: {e}"))?;
 
         let render_client: IAudioRenderClient = audio_client
             .GetService()
@@ -1019,8 +953,12 @@ fn play_mono_pcm_wasapi(
         let total_src = samples.len();
 
         while running.load(Ordering::Acquire) && (src_pos as usize) < total_src {
-            if WaitForSingleObject(event, 50) != WAIT_OBJECT_0 {
-                continue;
+            if let Some(ev) = event_opt {
+                if WaitForSingleObject(ev, 50) != WAIT_OBJECT_0 {
+                    continue;
+                }
+            } else {
+                thread::sleep(Duration::from_millis(10));
             }
             let padding = audio_client.GetCurrentPadding().unwrap_or(buffer_frames);
             let avail = buffer_frames.saturating_sub(padding) as usize;
@@ -1076,6 +1014,95 @@ fn play_mono_pcm_wasapi(
     _running: &AtomicBool,
 ) -> Result<(), String> {
     Err("WASAPI playback is only supported on Windows".to_string())
+}
+
+#[cfg(windows)]
+struct HandleGuard(HANDLE);
+
+#[cfg(windows)]
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Initialize a WASAPI shared-mode render client with automatic fallback:
+/// 1) Event-driven shared mode (`hnsBufferDuration = 0`, lowest CPU & jitter)
+/// 2) Timer-driven shared mode (`flags = 0`, `40ms` buffer) if the driver rejects event callbacks
+///    (common on some virtual audio cables or S/PDIF drivers).
+#[cfg(windows)]
+unsafe fn init_shared_render_client(
+    device: &IMMDevice,
+    label: &str,
+) -> Result<(IAudioClient, u32, usize, RenderFormat, Option<HANDLE>), String> {
+    unsafe {
+        // Attempt 1: Event-driven shared mode with engine default period (duration = 0)
+        {
+            let client: IAudioClient = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| format!("无法激活{label}: {e}"))?;
+            let wfx_ptr = client
+                .GetMixFormat()
+                .map_err(|e| format!("{label} GetMixFormat 失败: {e}"))?;
+            let dst_rate = (*wfx_ptr).nSamplesPerSec.max(8_000);
+            let dst_channels = (*wfx_ptr).nChannels as usize;
+            let fmt = detect_render_format(wfx_ptr)?;
+
+            let init_res = client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                0,
+                0,
+                wfx_ptr,
+                None,
+            );
+            CoTaskMemFree(Some(wfx_ptr as *const _));
+
+            if init_res.is_ok() {
+                if let Ok(event) = CreateEventW(None, false, false, PCWSTR::null()) {
+                    if client.SetEventHandle(event).is_ok() {
+                        return Ok((client, dst_rate, dst_channels, fmt, Some(event)));
+                    }
+                    let _ = CloseHandle(event);
+                }
+            }
+        }
+
+        // Attempt 2: Timer-driven shared mode fallback (universal driver compatibility)
+        let client: IAudioClient = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("无法激活{label}: {e}"))?;
+        let wfx_ptr = client
+            .GetMixFormat()
+            .map_err(|e| format!("{label} GetMixFormat 失败: {e}"))?;
+        let dst_rate = (*wfx_ptr).nSamplesPerSec.max(8_000);
+        let dst_channels = (*wfx_ptr).nChannels as usize;
+        let fmt = detect_render_format(wfx_ptr)?;
+
+        let init_res = client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            0,
+            400_000,
+            0,
+            wfx_ptr,
+            None,
+        );
+        CoTaskMemFree(Some(wfx_ptr as *const _));
+
+        if let Err(e) = init_res {
+            let code = e.code().0 as u32;
+            if code == 0x8889_000A {
+                return Err(format!(
+                    "{label}被独占或通道冲突 (0x8889000A)：请勿选 16 Ch，改选「扬声器 (VB-Audio Virtual Cable)」并确认未开启独占模式"
+                ));
+            }
+            return Err(format!("{label} WASAPI 初始化失败: {e}"));
+        }
+
+        Ok((client, dst_rate, dst_channels, fmt, None))
+    }
 }
 
 #[cfg(windows)]
