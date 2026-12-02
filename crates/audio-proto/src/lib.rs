@@ -2,6 +2,7 @@
 //! between the Windows PC sender (`pc-core`) and Android receiver (`android-core`).
 
 pub mod adpcm;
+pub mod aec;
 pub mod dtx;
 pub mod ring;
 
@@ -31,8 +32,11 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// Fixed 16-byte packet header size.
 pub const HEADER_SIZE: usize = 16;
 
-/// Default audio streaming port (used for both Wi-Fi UDP and USB ADB TCP).
+/// Default audio streaming port for PC -> Android speaker (UDP & USB ADB TCP).
 pub const DEFAULT_PORT: u16 = 45678;
+
+/// Default independent uplink port for Android -> PC microphone (UDP & USB ADB reverse TCP).
+pub const DEFAULT_MIC_PORT: u16 = 45680;
 
 /// Maximum single packet size (keeps UDP safely below 1500B MTU and bounds TCP frame buffers).
 pub const MAX_UDP_PACKET_SIZE: usize = 1440;

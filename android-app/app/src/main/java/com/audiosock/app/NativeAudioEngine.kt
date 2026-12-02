@@ -18,6 +18,10 @@ object NativeAudioEngine {
     const val MODE_BALANCED = 1
     const val MODE_LOW_LATENCY = 2
 
+    const val MIC_STATE_STOPPED = 0
+    const val MIC_STATE_VAD_SLEEP = 1
+    const val MIC_STATE_SENDING = 2
+
     init {
         System.loadLibrary("audio_sock")
     }
@@ -29,4 +33,14 @@ object NativeAudioEngine {
     external fun nativeGetState(): Int
     external fun nativeGetTransport(): Int
     external fun nativeGetPacketsReceived(): Long
+
+    external fun nativeStartMic(
+        pcIp: String,
+        port: Int,
+        enableVad: Boolean,
+        useVoiceCommAec: Boolean
+    ): Boolean
+    external fun nativeStopMic()
+    external fun nativeGetMicState(): Int
+    external fun nativeGetMicPacketsSent(): Long
 }

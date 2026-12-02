@@ -79,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-all.ps1
 ## 路线图（Roadmap）
 
 * [x] v0.1.0：Windows → Android 低占用省电音箱（Wi-Fi UDP / USB ADB / 静音 DTX / 硬件采样率自适应 / 96 kHz Hi-Res）
-* [ ] v0.2.0：双向全双工 **手机作电脑麦克风**（独立上行端口与线程零干扰 + 硬件/PC 参考流回声消除 AEC + 虚拟麦克风对接）
+* [x] v0.2.0：双向全双工 **手机作电脑麦克风**（独立 `45680` 上行端口与线程零干扰 + Android Oboe 录音/VAD 省电 + 80 Hz 低切与参考流回声抑制 AEC + Windows 虚拟声卡 WASAPI 注入）
 
 ---
 

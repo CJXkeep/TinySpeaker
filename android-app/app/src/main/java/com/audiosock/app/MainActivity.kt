@@ -37,6 +37,8 @@ class MainActivity : Activity() {
     private lateinit var rgMode: RadioGroup
     private lateinit var tvBatteryStatus: TextView
     private lateinit var btnBatteryWhitelist: Button
+    private lateinit var tvMicStatus: TextView
+    private lateinit var btnMicToggle: Button
     private lateinit var btnToggle: Button
 
     private val handler = Handler(Looper.getMainLooper())
@@ -60,6 +62,8 @@ class MainActivity : Activity() {
         rgMode = findViewById(R.id.rg_power_mode)
         tvBatteryStatus = findViewById(R.id.tv_battery_status)
         btnBatteryWhitelist = findViewById(R.id.btn_battery_whitelist)
+        tvMicStatus = findViewById(R.id.tv_mic_status)
+        btnMicToggle = findViewById(R.id.btn_mic_toggle)
         btnToggle = findViewById(R.id.btn_toggle)
 
         val prefs = getSharedPreferences("audio_sock", MODE_PRIVATE)
@@ -87,6 +91,29 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
+        }
+
+        btnMicToggle.setOnClickListener {
+            if (AudioSockService.isMicRunning) {
+                startService(
+                    Intent(this, AudioSockService::class.java)
+                        .setAction(AudioSockService.ACTION_STOP_MIC)
+                )
+            } else {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+                    return@setOnClickListener
+                }
+                startForegroundService(
+                    Intent(this, AudioSockService::class.java).apply {
+                        action = AudioSockService.ACTION_START_MIC
+                        putExtra(AudioSockService.EXTRA_MIC_PORT, 45680)
+                    }
+                )
+            }
+            handler.postDelayed({ refreshStatus() }, 150)
         }
 
         btnToggle.setOnClickListener {
@@ -187,6 +214,34 @@ class MainActivity : Activity() {
         } else {
             btnToggle.text = "启动音箱接收"
             btnToggle.setBackgroundResource(R.drawable.bg_btn_primary)
+        }
+
+        val micRunning = AudioSockService.isMicRunning
+        val micState = if (micRunning) NativeAudioEngine.nativeGetMicState() else NativeAudioEngine.MIC_STATE_STOPPED
+        val micPkts = if (micRunning) NativeAudioEngine.nativeGetMicPacketsSent() else 0L
+        tvMicStatus.text = when (micState) {
+            NativeAudioEngine.MIC_STATE_SENDING -> "正在发送语音到电脑 · 已发 $micPkts 帧 (ADPCM)"
+            NativeAudioEngine.MIC_STATE_VAD_SLEEP -> "VAD 静音省电待机 · 说话即发 (已发 $micPkts 帧)"
+            else -> "未开启 · 支持与音箱同时运行零干扰"
+        }
+        btnMicToggle.text = if (micRunning) "停止麦" else "开启麦"
+        btnMicToggle.setTextColor(Color.parseColor(if (micRunning) "#FF7B72" else "#4CC2FF"))
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            startForegroundService(
+                Intent(this, AudioSockService::class.java).apply {
+                    action = AudioSockService.ACTION_START_MIC
+                    putExtra(AudioSockService.EXTRA_MIC_PORT, 45680)
+                }
+            )
+            handler.postDelayed({ refreshStatus() }, 150)
         }
     }
 

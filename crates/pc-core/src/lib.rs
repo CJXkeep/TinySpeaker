@@ -1,6 +1,7 @@
 //! Windows WASAPI Loopback capture, UDP/USB-TCP low-power transmitter,
 //! passive LAN device discovery, ADB USB tunnel setup, and config persistence.
 
+pub mod mic;
 pub mod wasapi;
 
 use audio_proto::{
@@ -304,6 +305,11 @@ impl AudioStreamer {
         self.stats.snapshot()
     }
 
+    /// Lock-free reference to current PC speaker output level (0..1000) for mic echo suppression.
+    pub fn speaker_peak_ref(&self) -> Arc<SharedStats> {
+        Arc::clone(&self.stats)
+    }
+
     pub fn start(&mut self, config: StreamConfig) -> Result<(), String> {
         self.stop();
 
@@ -374,6 +380,40 @@ impl Drop for AudioStreamer {
 /// Enumerate active Windows playback devices that can be captured via WASAPI Loopback.
 pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
     wasapi::list_render_devices().unwrap_or_default()
+}
+
+/// Auto-detect a virtual audio cable render endpoint (VB-Cable / Virtual Speakers / VoiceMeeter)
+/// that feeds a corresponding Windows virtual microphone.
+pub fn find_preferred_virtual_mic_render_device() -> Option<AudioDeviceInfo> {
+    let devices = list_output_devices();
+    let patterns = [
+        "virtual speakers",
+        "cable input",
+        "vb-audio",
+        "voicemeeter",
+        "virtual audio",
+    ];
+    for pat in patterns {
+        if let Some(found) = devices.iter().find(|d| d.name.to_lowercase().contains(pat)) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+/// Set up USB ADB reverse tunnel (`adb reverse tcp:<port> tcp:<port>`) for phone -> PC mic uplink.
+pub fn setup_usb_mic_reverse(mic_port: u16) -> Result<(), String> {
+    let adb = find_adb_exe();
+    let spec = format!("tcp:{mic_port}");
+    let rev = hidden_cmd(&adb)
+        .args(["reverse", &spec, &spec])
+        .output()
+        .map_err(|e| format!("adb reverse failed: {e}"))?;
+    if rev.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&rev.stderr).trim().to_string())
+    }
 }
 
 /// Detect the local machine's primary LAN IPv4 address without sending any network traffic.

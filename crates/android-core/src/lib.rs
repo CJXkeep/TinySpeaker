@@ -8,6 +8,8 @@
 //! - Google Oboe (AAudio) real-time playback with hardware pause+flush on silence
 //! - Automatic recovery on audio route changes (Bluetooth/headset plug/unplug)
 
+mod mic;
+
 use audio_proto::adpcm;
 use audio_proto::ring::SpscRingBuffer;
 use audio_proto::{
@@ -378,8 +380,9 @@ fn udp_worker_loop(port: u16, running: Arc<AtomicBool>, pipeline: Arc<Mutex<Audi
     let mut rx_buf = [0u8; MAX_UDP_PACKET_SIZE];
 
     while running.load(Ordering::Acquire) {
-        match socket.recv(&mut rx_buf) {
-            Ok(n) if n >= HEADER_SIZE => {
+        match socket.recv_from(&mut rx_buf) {
+            Ok((n, src)) if n >= HEADER_SIZE => {
+                mic::remember_pc_ip(src.ip());
                 if let Ok(mut p) = pipeline.lock() {
                     p.feed_packet(&rx_buf[..n], TRANSPORT_WIFI);
                 }
@@ -485,6 +488,7 @@ fn discovery_worker_loop(
     while running.load(Ordering::Acquire) {
         if let Some(ref s) = udp_sock {
             if let Ok((n, src)) = s.recv_from(&mut buf) {
+                mic::remember_pc_ip(src.ip());
                 let msg = &buf[..n];
                 let max_sr = max_sample_rate.load(Ordering::Relaxed);
                 let label = output_label
@@ -727,4 +731,48 @@ pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeGetPackets
                 .map(|rt| rt.packets_rx.load(Ordering::Relaxed) as jlong)
         })
         .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeStartMic(
+    mut env: JNIEnv,
+    _class: JClass,
+    pc_ip: JString,
+    port: jint,
+    enable_vad: jboolean,
+    use_voice_comm_aec: jboolean,
+) -> jboolean {
+    let ip = env
+        .get_string(&pc_ip)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if mic::start_mic(ip, port as u16, enable_vad != 0, use_voice_comm_aec != 0) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeStopMic(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    mic::stop_mic();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeGetMicState(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    mic::mic_state() as jint
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_audiosock_app_NativeAudioEngine_nativeGetMicPacketsSent(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jlong {
+    mic::mic_packets_sent() as jlong
 }

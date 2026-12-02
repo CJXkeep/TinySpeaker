@@ -4,7 +4,8 @@
 //! and exits completely when closed so the resident daemon holds ~0.4–2 MB RAM.
 
 use crate::ipc::IpcClient;
-use audio_proto::{Codec, DEFAULT_PORT, PowerMode, TransportMode};
+use audio_proto::{Codec, DEFAULT_MIC_PORT, DEFAULT_PORT, PowerMode, TransportMode};
+use pc_core::mic::MicStatus;
 use pc_core::{AudioDeviceInfo, StreamStatus};
 use qrcode::{Color, QrCode};
 use slint::{
@@ -82,31 +83,49 @@ pub fn run_ui(ipc_port: u16) {
         let ipc = ipc.clone();
         let weak = app.as_weak();
         let device_list = Rc::clone(&device_list);
-        move |selected_id: Option<String>| {
+        move |selected_id: Option<String>, selected_mic_id: Option<String>| {
             if let Ok(devs) = ipc.devices() {
                 let mut names = vec![SharedString::from("系统默认输出设备")];
+                let mut mic_names = vec![SharedString::from("自动匹配虚拟声卡 (Virtual Speakers / VB-Cable)")];
                 let mut selected_idx = 0i32;
+                let mut selected_mic_idx = 0i32;
                 for (i, d) in devs.iter().enumerate() {
                     let label = if d.is_default {
                         format!("{} (默认)", d.name)
                     } else {
                         d.name.clone()
                     };
-                    names.push(SharedString::from(label));
+                    names.push(SharedString::from(label.as_str()));
+                    mic_names.push(SharedString::from(d.name.as_str()));
                     if selected_id.as_deref() == Some(d.id.as_str()) {
                         selected_idx = (i + 1) as i32;
+                    }
+                    if selected_mic_id.as_deref() == Some(d.id.as_str()) {
+                        selected_mic_idx = (i + 1) as i32;
                     }
                 }
                 *device_list.borrow_mut() = devs;
                 if let Some(ui) = weak.upgrade() {
                     ui.set_device_names(ModelRc::new(VecModel::from(names)));
                     ui.set_selected_device_idx(selected_idx);
+                    ui.set_mic_device_names(ModelRc::new(VecModel::from(mic_names)));
+                    ui.set_selected_mic_device_idx(selected_mic_idx);
                 }
             }
         }
     };
 
     app.set_autostart(ipc.get_autostart());
+    let initial_mic_dev = if let Ok(ms) = ipc.mic_status() {
+        app.set_mic_running(ms.is_running);
+        app.set_mic_port(SharedString::from(ms.port.to_string()));
+        app.set_mic_gain_percent(ms.gain_percent as f32);
+        app.set_mic_echo_suppress(ms.echo_suppress);
+        ms.device_id
+    } else {
+        None
+    };
+
     if let Ok(snap) = ipc.status() {
         app.set_is_streaming(snap.is_streaming);
         app.set_target_ip(SharedString::from(snap.target_ip.as_str()));
@@ -135,7 +154,7 @@ pub fn run_ui(ipc_port: u16) {
         app.set_device_badge(SharedString::from(badge));
         let uri = pc_core::pairing_uri(&local_ip, snap.port, snap.power_mode, snap.codec);
         app.set_qr_image(render_qr_image(&uri));
-        load_devices(snap.device_id);
+        load_devices(snap.device_id, initial_mic_dev);
     } else {
         let uri = pc_core::pairing_uri(
             &local_ip,
@@ -144,7 +163,7 @@ pub fn run_ui(ipc_port: u16) {
             Codec::PcmI16Le,
         );
         app.set_qr_image(render_qr_image(&uri));
-        load_devices(None);
+        load_devices(None, initial_mic_dev);
     }
 
     let push_config = {
@@ -355,7 +374,70 @@ pub fn run_ui(ipc_port: u16) {
 
     {
         let load = load_devices.clone();
-        app.on_refresh_devices(move || load(None));
+        app.on_refresh_devices(move || load(None, None));
+    }
+
+    let push_mic_config = {
+        let ipc = ipc.clone();
+        let weak = app.as_weak();
+        let device_list = Rc::clone(&device_list);
+        move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let port = ui.get_mic_port().parse::<u16>().unwrap_or(DEFAULT_MIC_PORT);
+            let gain = ui.get_mic_gain_percent().round().clamp(50.0, 200.0) as u16;
+            let echo = ui.get_mic_echo_suppress();
+            let idx = ui.get_selected_mic_device_idx();
+            let dev_id = if idx > 0 {
+                device_list
+                    .borrow()
+                    .get((idx - 1) as usize)
+                    .map(|d| d.id.clone())
+            } else {
+                None
+            };
+            if let Err(e) = ipc.mic_update_config(port, gain, echo, dev_id.as_deref()) {
+                ui.set_error_text(SharedString::from(e));
+            } else {
+                ui.set_error_text(SharedString::from(""));
+            }
+        }
+    };
+
+    {
+        let push_mic = push_mic_config.clone();
+        app.on_mic_config_changed(move || push_mic());
+    }
+
+    {
+        let ipc = ipc.clone();
+        let weak = app.as_weak();
+        let push_mic = push_mic_config.clone();
+        app.on_toggle_mic(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if ui.get_mic_running() {
+                let _ = ipc.mic_stop();
+                ui.set_mic_running(false);
+                ui.set_mic_peak(0.0);
+            } else {
+                push_mic();
+                match ipc.mic_start() {
+                    Ok(()) => {
+                        ui.set_mic_running(true);
+                        ui.set_error_text(SharedString::from(""));
+                        ui.set_hint_text(SharedString::from(
+                            "手机麦克风接收已开启（端口 45680，已同时打通 Wi-Fi UDP 与 USB 反向隧道）",
+                        ));
+                    }
+                    Err(e) => {
+                        ui.set_error_text(SharedString::from(e));
+                    }
+                }
+            }
+        });
     }
 
     {
@@ -441,6 +523,26 @@ pub fn run_ui(ipc_port: u16) {
 
                     if !snap.last_error.is_empty() {
                         ui.set_error_text(SharedString::from(snap.last_error));
+                    }
+
+                    // Poll independent mic telemetry at ~3 Hz (every 3rd UI tick)
+                    if t % 3 == 0 {
+                        if let Ok(ms) = ipc.mic_status() {
+                            ui.set_mic_running(ms.is_running);
+                            ui.set_mic_status_code(ms.status as i32);
+                            let label = match ms.status {
+                                MicStatus::Stopped => "未开启 · 独立通道 (45680)",
+                                MicStatus::Listening => "已就绪 · 静音省电待机 (VAD)",
+                                MicStatus::Receiving => "正在接收手机麦克风语音",
+                                MicStatus::Error => "麦克风接收异常",
+                            };
+                            ui.set_mic_status_text(SharedString::from(label));
+                            ui.set_mic_kbps_text(SharedString::from(format!("{} kbps", ms.kbps)));
+                            ui.set_mic_peak(ms.peak);
+                            if !ms.last_error.is_empty() {
+                                ui.set_error_text(SharedString::from(ms.last_error));
+                            }
+                        }
                     }
                 }
                 Err(_) => {

@@ -1,7 +1,8 @@
 //! Minimal zero-dependency localhost IPC between the resident daemon/tray process
 //! and the on-demand Slint `--ui` process.
 
-use audio_proto::{Codec, PowerMode, TransportMode};
+use audio_proto::{Codec, DEFAULT_MIC_PORT, PowerMode, TransportMode};
+use pc_core::mic::{MicConfig, MicReceiver, MicStatus};
 use pc_core::{AudioDeviceInfo, AudioStreamer, DiscoveredPhone, StreamConfig, StreamStatus};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -32,9 +33,24 @@ pub struct DaemonSnapshot {
     pub last_error: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct MicSnapshot {
+    pub is_running: bool,
+    pub status: MicStatus,
+    pub kbps: u32,
+    pub peak: f32,
+    pub port: u16,
+    pub gain_percent: u16,
+    pub echo_suppress: bool,
+    pub device_id: Option<String>,
+    pub last_error: String,
+}
+
 pub struct DaemonState {
     pub streamer: AudioStreamer,
     pub config: StreamConfig,
+    pub mic: MicReceiver,
+    pub mic_config: MicConfig,
     pub devices: Vec<AudioDeviceInfo>,
     pub quit_requested: bool,
 }
@@ -43,9 +59,15 @@ impl DaemonState {
     pub fn new() -> Self {
         let devices = pc_core::list_output_devices();
         let config = StreamConfig::load_persisted();
+        let mut mic_config = MicConfig::default();
+        if let Some(virt) = pc_core::find_preferred_virtual_mic_render_device() {
+            mic_config.render_device_id = Some(virt.id);
+        }
         Self {
             streamer: AudioStreamer::new(),
             config,
+            mic: MicReceiver::new(),
+            mic_config,
             devices,
             quit_requested: false,
         }
@@ -269,6 +291,63 @@ fn handle_connection(
             pc_core::trim_working_set();
             "OK\n".to_string()
         }
+        ["MIC_STATUS"] => {
+            let guard = state.lock().unwrap();
+            let st = guard.mic.stats();
+            let mc = &guard.mic_config;
+            format!(
+                "OK\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}\n",
+                if guard.mic.is_running() { 1 } else { 0 },
+                st.status as u8,
+                st.kbps,
+                st.peak,
+                mc.port,
+                mc.gain_percent,
+                if mc.echo_suppress { 1 } else { 0 },
+                sanitize(mc.render_device_id.as_deref().unwrap_or("")),
+                sanitize(&st.last_error),
+            )
+        }
+        ["MIC_CONFIG", port, gain, echo, dev_id] => {
+            let mut guard = state.lock().unwrap();
+            if let Ok(p) = port.parse::<u16>() {
+                guard.mic_config.port = p;
+            }
+            if let Ok(g) = gain.parse::<u16>() {
+                guard.mic_config.gain_percent = g.clamp(50, 200);
+            }
+            guard.mic_config.echo_suppress = *echo == "1";
+            guard.mic_config.render_device_id = if dev_id.is_empty() {
+                None
+            } else {
+                Some((*dev_id).to_string())
+            };
+            if guard.mic.is_running() {
+                let mc = guard.mic_config.clone();
+                let spk_ref = guard.streamer.speaker_peak_ref();
+                match guard.mic.start(mc, spk_ref) {
+                    Ok(()) => "OK\n".to_string(),
+                    Err(e) => format!("ERR\t{}\n", sanitize(&e)),
+                }
+            } else {
+                "OK\n".to_string()
+            }
+        }
+        ["MIC_START"] => {
+            let mut guard = state.lock().unwrap();
+            let mc = guard.mic_config.clone();
+            let spk_ref = guard.streamer.speaker_peak_ref();
+            match guard.mic.start(mc, spk_ref) {
+                Ok(()) => "OK\n".to_string(),
+                Err(e) => format!("ERR\t{}\n", sanitize(&e)),
+            }
+        }
+        ["MIC_STOP"] => {
+            let mut guard = state.lock().unwrap();
+            guard.mic.stop();
+            pc_core::trim_working_set();
+            "OK\n".to_string()
+        }
         ["UI_CLOSED"] => {
             pc_core::trim_working_set();
             "OK\n".to_string()
@@ -291,6 +370,7 @@ fn handle_connection(
             {
                 let mut guard = state.lock().unwrap();
                 guard.streamer.stop();
+                guard.mic.stop();
                 guard.quit_requested = true;
             }
             if let Some(port_file) = pc_core::daemon_port_file() {
@@ -495,6 +575,65 @@ impl IpcClient {
 
     pub fn stop(&self) -> Result<(), String> {
         let _ = self.send_cmd("STOP")?;
+        Ok(())
+    }
+
+    pub fn mic_status(&self) -> Result<MicSnapshot, String> {
+        let resp = self.send_cmd("MIC_STATUS")?;
+        let parts: Vec<&str> = resp.split('\t').collect();
+        if parts.first() != Some(&"OK") || parts.len() < 10 {
+            return Err(format!("Malformed MIC_STATUS: {resp}"));
+        }
+        Ok(MicSnapshot {
+            is_running: parts[1] == "1",
+            status: MicStatus::from_u8(parts[2].parse().unwrap_or(0)),
+            kbps: parts[3].parse().unwrap_or(0),
+            peak: parts[4].parse().unwrap_or(0.0),
+            port: parts[5].parse().unwrap_or(DEFAULT_MIC_PORT),
+            gain_percent: parts[6].parse().unwrap_or(100),
+            echo_suppress: parts[7] == "1",
+            device_id: if parts[8].is_empty() {
+                None
+            } else {
+                Some(parts[8].to_string())
+            },
+            last_error: parts[9].to_string(),
+        })
+    }
+
+    pub fn mic_update_config(
+        &self,
+        port: u16,
+        gain_percent: u16,
+        echo_suppress: bool,
+        device_id: Option<&str>,
+    ) -> Result<(), String> {
+        let cmd = format!(
+            "MIC_CONFIG\t{}\t{}\t{}\t{}",
+            port,
+            gain_percent.clamp(50, 200),
+            if echo_suppress { 1 } else { 0 },
+            sanitize(device_id.unwrap_or("")),
+        );
+        let resp = self.send_cmd(&cmd)?;
+        if resp.starts_with("OK") {
+            Ok(())
+        } else {
+            Err(resp.strip_prefix("ERR\t").unwrap_or(&resp).to_string())
+        }
+    }
+
+    pub fn mic_start(&self) -> Result<(), String> {
+        let resp = self.send_cmd("MIC_START")?;
+        if resp.starts_with("OK") {
+            Ok(())
+        } else {
+            Err(resp.strip_prefix("ERR\t").unwrap_or(&resp).to_string())
+        }
+    }
+
+    pub fn mic_stop(&self) -> Result<(), String> {
+        let _ = self.send_cmd("MIC_STOP")?;
         Ok(())
     }
 

@@ -27,14 +27,22 @@ class AudioSockService : Service() {
         const val ACTION_START = "com.audiosock.app.START"
         const val ACTION_STOP = "com.audiosock.app.STOP"
         const val ACTION_TOGGLE_MUTE = "com.audiosock.app.TOGGLE_MUTE"
+        const val ACTION_START_MIC = "com.audiosock.app.START_MIC"
+        const val ACTION_STOP_MIC = "com.audiosock.app.STOP_MIC"
         const val EXTRA_PORT = "port"
         const val EXTRA_POWER_MODE = "power_mode"
+        const val EXTRA_MIC_PORT = "mic_port"
+        const val EXTRA_PC_IP = "pc_ip"
 
         private const val CHANNEL_ID = "audio_sock_playback"
         private const val NOTIF_ID = 1001
 
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isMicRunning: Boolean = false
             private set
 
         @Volatile
@@ -86,6 +94,30 @@ class AudioSockService : Service() {
                 refreshNotification()
                 return START_STICKY
             }
+            ACTION_START_MIC -> {
+                val micPort = intent.getIntExtra(EXTRA_MIC_PORT, 45680)
+                val pcIp = intent.getStringExtra(EXTRA_PC_IP) ?: ""
+                ensureNotificationChannel()
+                promoteForeground(withMic = true)
+                val mgr = audioManager ?: getSystemService(AudioManager::class.java).also { audioManager = it }
+                val cap = AudioHardwareProbe.detect(mgr)
+                // Only engage VoiceCommunication hardware AEC when built-in speaker is active alongside mic.
+                val useAec = isRunning && cap.outputLabel == "内置扬声器"
+                isMicRunning = NativeAudioEngine.nativeStartMic(pcIp, micPort, true, useAec)
+                refreshNotification()
+                return START_STICKY
+            }
+            ACTION_STOP_MIC -> {
+                NativeAudioEngine.nativeStopMic()
+                isMicRunning = false
+                if (!isRunning) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } else {
+                    refreshNotification()
+                }
+                return START_STICKY
+            }
             ACTION_START, null -> {
                 currentPort = intent?.getIntExtra(EXTRA_PORT, 45678) ?: 45678
                 val mode = intent?.getIntExtra(EXTRA_POWER_MODE, NativeAudioEngine.MODE_POWER_SAVING)
@@ -94,16 +126,7 @@ class AudioSockService : Service() {
                 focusLostMuted = false
 
                 ensureNotificationChannel()
-                val notification = buildNotification(currentPort)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIF_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
-                } else {
-                    startForeground(NOTIF_ID, notification)
-                }
+                promoteForeground(withMic = isMicRunning)
 
                 requestAudioFocus()
                 val model = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
@@ -120,6 +143,26 @@ class AudioSockService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun promoteForeground(withMic: Boolean) {
+        val notification = buildNotification(currentPort)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && withMic) {
+            startForeground(
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
     }
 
     private fun refreshNotification() {
@@ -166,8 +209,10 @@ class AudioSockService : Service() {
     private fun stopReceiver() {
         audioManager?.unregisterAudioDeviceCallback(deviceCallback)
         NativeAudioEngine.nativeStop()
+        NativeAudioEngine.nativeStopMic()
         abandonAudioFocus()
         isRunning = false
+        isMicRunning = false
         isUserMuted = false
         updateQuickSettingsTile()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -177,8 +222,10 @@ class AudioSockService : Service() {
     override fun onDestroy() {
         audioManager?.unregisterAudioDeviceCallback(deviceCallback)
         NativeAudioEngine.nativeStop()
+        NativeAudioEngine.nativeStopMic()
         abandonAudioFocus()
         isRunning = false
+        isMicRunning = false
         isUserMuted = false
         updateQuickSettingsTile()
         super.onDestroy()

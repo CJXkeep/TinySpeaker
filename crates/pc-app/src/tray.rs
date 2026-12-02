@@ -312,6 +312,7 @@ pub fn run_tray_loop(state: Arc<Mutex<DaemonState>>, ipc_port: u16, open_ui_on_s
             }
             if let Ok(mut st) = ctx.state.lock() {
                 st.streamer.stop();
+                st.mic.stop();
             }
             if let Ok(ic) = ctx.icons.lock() {
                 let _ = DestroyIcon(HICON(ic.idle as *mut _));
