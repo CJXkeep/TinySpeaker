@@ -312,11 +312,12 @@ export component AppWindow inherits Window {
     // Independent Full-Duplex Microphone state (port 45680, zero interference with speaker)
     in-out property <bool> mic-running: false;
     in-out property <int> mic-status-code: 0; // 0=Stopped, 1=Listening/VAD, 2=Receiving, 3=Error
+    in-out property <int> mic-test-state: 0;  // 0=Idle, 1=Recording 3s, 2=Playing back
     in-out property <string> mic-status-text: "未开启 · 独立通道 (45680)";
     in-out property <string> mic-kbps-text: "0 kbps";
     in-out property <float> mic-peak: 0.0;
     in-out property <string> mic-port: "45680";
-    in-out property <[string]> mic-device-names: ["自动匹配虚拟声卡 (VB-Cable / Virtual Speakers)"];
+    in-out property <[string]> mic-device-names: ["自动匹配虚拟声卡 (VB-Cable / VoiceMeeter)"];
     in-out property <int> selected-mic-device-idx: 0;
     in-out property <float> mic-gain-percent: 100.0;
     in-out property <bool> mic-echo-suppress: true;
@@ -328,6 +329,7 @@ export component AppWindow inherits Window {
     // App callbacks
     callback toggle-stream();
     callback toggle-mic();
+    callback test-mic();
     callback mic-config-changed();
     callback discover-phone();
     callback apply-usb-mode();
@@ -1197,11 +1199,19 @@ export component AppWindow inherits Window {
                                                 horizontal-stretch: 2;
                                                 primary: !root.mic-running;
                                                 danger: root.mic-running;
-                                                label: root.mic-running ? "停止接收手机麦克风" : "开启手机麦克风接收";
+                                                label: root.mic-running ? "停止接收麦克风" : "开启麦克风接收";
                                                 clicked => { root.toggle-mic(); }
                                             }
+                                            ActionBtn {
+                                                horizontal-stretch: 2;
+                                                primary: root.mic-test-state != 0;
+                                                label: root.mic-test-state == 1 ? "● 试录中 (3s)..."
+                                                     : root.mic-test-state == 2 ? "▶ 正在回放..."
+                                                     : "试录 3 秒回放";
+                                                clicked => { root.test-mic(); }
+                                            }
                                             LineEdit {
-                                                width: 78px;
+                                                width: 68px;
                                                 placeholder-text: "端口";
                                                 text <=> root.mic-port;
                                                 edited => { root.mic-config-changed(); }
@@ -1235,7 +1245,7 @@ export component AppWindow inherits Window {
                                         selected => { root.mic-config-changed(); }
                                     }
                                     Text {
-                                        text: "提示：已自动优先匹配 Virtual Speakers / VB-Cable，微信/会议里选对应的 Virtual Mic 即可";
+                                        text: "提示：微信/会议调用需装免费 VB-Cable（注入选 CABLE Input，软件麦选 CABLE Output）；未装也可先点「试录 3 秒回放」听效果";
                                         font-size: 10px;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;

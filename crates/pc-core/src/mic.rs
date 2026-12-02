@@ -92,6 +92,8 @@ pub struct SharedMicStats {
     pub packets_rx: AtomicU64,
     pub kbps: AtomicU32,
     pub peak_permille: AtomicU32,
+    /// Self-test playback state: 0 = Idle, 1 = Recording 3s, 2 = Playing back
+    pub test_state: AtomicU32,
     pub last_error: Mutex<String>,
 }
 
@@ -101,6 +103,7 @@ pub struct MicStatsSnapshot {
     pub packets_rx: u64,
     pub kbps: u32,
     pub peak: f32,
+    pub test_state: u8,
     pub last_error: String,
 }
 
@@ -113,6 +116,7 @@ impl SharedMicStats {
             packets_rx: self.packets_rx.load(Ordering::Relaxed),
             kbps: self.kbps.load(Ordering::Relaxed),
             peak: (self.peak_permille.load(Ordering::Relaxed) as f32) / 1000.0,
+            test_state: self.test_state.load(Ordering::Relaxed) as u8,
             last_error,
         }
     }
@@ -129,6 +133,8 @@ impl SharedMicStats {
 pub struct MicReceiver {
     running: Arc<AtomicBool>,
     stats: Arc<SharedMicStats>,
+    /// On-demand temporary 3s recording buffer for built-in mic self-test (0 bytes when idle).
+    test_buf: Arc<Mutex<(u32, Vec<i16>)>>,
     workers: Vec<JoinHandle<()>>,
     current_config: MicConfig,
 }
@@ -138,6 +144,7 @@ impl MicReceiver {
         Self {
             running: Arc::new(AtomicBool::new(false)),
             stats: Arc::new(SharedMicStats::default()),
+            test_buf: Arc::new(Mutex::new((48_000, Vec::new()))),
             workers: Vec::new(),
             current_config: MicConfig::default(),
         }
@@ -222,20 +229,29 @@ impl MicReceiver {
             self.workers.push(h);
         }
 
-        // 3. WASAPI Render thread (injects phone mic audio into Virtual Speakers / VB-Cable Input)
+        // 3. WASAPI Render thread (injects phone mic audio into VB-Cable / VoiceMeeter Input, or
+        //    runs a clean software drain loop when no virtual cable is installed so self-test works)
         {
             let running = Arc::clone(&self.running);
             let ring = Arc::clone(&ring);
             let stats = Arc::clone(&self.stats);
+            let test_buf = Arc::clone(&self.test_buf);
             let last_rx = Arc::clone(&last_rx_ms);
             let sr_in = Arc::clone(&src_rate);
             let cfg = config;
             let h = thread::Builder::new()
                 .name("tinyspeaker-mic-render".to_string())
                 .spawn(move || {
-                    if let Err(err) =
-                        run_wasapi_mic_renderer(&cfg, &running, &ring, &stats, &last_rx, start_epoch, &sr_in)
-                    {
+                    if let Err(err) = run_wasapi_mic_renderer(
+                        &cfg,
+                        &running,
+                        &ring,
+                        &stats,
+                        &test_buf,
+                        &last_rx,
+                        start_epoch,
+                        &sr_in,
+                    ) {
                         stats.set_error(err);
                         running.store(false, Ordering::Release);
                     }
@@ -247,10 +263,94 @@ impl MicReceiver {
         Ok(())
     }
 
+    /// Record 3 seconds of live phone microphone audio and immediately play it back on the
+    /// default PC audio output device (avoiding feedback into the virtual mic render device).
+    pub fn start_self_test(&self, playback_device_id: Option<String>) -> Result<(), String> {
+        if !self.is_running() {
+            return Err("请先开启「手机麦克风接收」，并在手机端打开麦克风".to_string());
+        }
+        if self
+            .stats
+            .test_state
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err("正在进行麦克风试录/回放，请稍候完成".to_string());
+        }
+
+        if let Ok(mut guard) = self.test_buf.lock() {
+            guard.0 = 48_000;
+            guard.1.clear();
+            guard.1.reserve(48_000 * 3);
+        }
+
+        let running = Arc::clone(&self.running);
+        let stats = Arc::clone(&self.stats);
+        let test_buf = Arc::clone(&self.test_buf);
+        let avoid_id = self
+            .current_config
+            .render_device_id
+            .clone()
+            .or_else(|| crate::find_preferred_virtual_mic_render_device().map(|d| d.id));
+
+        thread::Builder::new()
+            .name("tinyspeaker-mic-test".to_string())
+            .spawn(move || {
+                let deadline = Instant::now() + Duration::from_millis(3_100);
+                while running.load(Ordering::Acquire) && Instant::now() < deadline {
+                    if let Ok(g) = test_buf.lock() {
+                        if g.1.len() >= (g.0.max(8_000) as usize) * 3 {
+                            break;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                }
+
+                let (sr, samples) = if let Ok(mut g) = test_buf.lock() {
+                    let sr = g.0.max(8_000);
+                    let data = std::mem::take(&mut g.1);
+                    (sr, data)
+                } else {
+                    (48_000, Vec::new())
+                };
+
+                if !running.load(Ordering::Acquire) || samples.is_empty() {
+                    stats.test_state.store(0, Ordering::Release);
+                    return;
+                }
+
+                stats.test_state.store(2, Ordering::Release);
+                if let Err(err) = play_mono_pcm_wasapi(
+                    &samples,
+                    sr,
+                    playback_device_id.as_deref(),
+                    avoid_id.as_deref(),
+                    &running,
+                ) {
+                    if let Ok(mut e) = stats.last_error.lock() {
+                        *e = err;
+                    }
+                }
+                drop(samples);
+                stats.test_state.store(0, Ordering::Release);
+                crate::trim_working_set();
+            })
+            .map_err(|e| {
+                self.stats.test_state.store(0, Ordering::Release);
+                format!("无法启动麦克风测试线程: {e}")
+            })?;
+
+        Ok(())
+    }
+
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::Release);
+        self.stats.test_state.store(0, Ordering::Release);
         for h in self.workers.drain(..) {
             let _ = h.join();
+        }
+        if let Ok(mut g) = self.test_buf.lock() {
+            g.1 = Vec::new();
         }
         self.stats
             .status
@@ -552,15 +652,59 @@ unsafe fn detect_render_format(wfx: *const WAVEFORMATEX) -> Result<RenderFormat,
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn run_wasapi_mic_renderer(
     cfg: &MicConfig,
     running: &AtomicBool,
     ring: &SpscRingBuffer,
     stats: &SharedMicStats,
+    test_buf: &Mutex<(u32, Vec<i16>)>,
     last_rx_ms: &AtomicU64,
     epoch: Instant,
     src_rate_atomic: &AtomicU32,
 ) -> Result<(), String> {
+    let target_id = cfg
+        .render_device_id
+        .clone()
+        .or_else(|| crate::find_preferred_virtual_mic_render_device().map(|d| d.id));
+
+    // If no virtual audio cable (VB-Cable / VoiceMeeter) is installed yet, run a lightweight
+    // software drain loop so live metering and built-in 3s record-and-playback self-test still work.
+    let Some(wanted_id) = target_id else {
+        let mut mono_tmp = vec![0i16; 960];
+        let mut next_tick = Instant::now();
+        while running.load(Ordering::Acquire) {
+            next_tick += Duration::from_millis(20);
+            let now = Instant::now();
+            if next_tick > now {
+                thread::sleep(next_tick - now);
+            } else {
+                next_tick = now;
+            }
+
+            let now_ms = epoch.elapsed().as_millis() as u64;
+            let last_ms = last_rx_ms.load(Ordering::Relaxed);
+            if last_ms > 0 && now_ms.saturating_sub(last_ms) > 1500 {
+                stats
+                    .status
+                    .store(MicStatus::Listening as u32, Ordering::Relaxed);
+                stats.peak_permille.store(0, Ordering::Relaxed);
+            }
+
+            let sr = src_rate_atomic.load(Ordering::Relaxed).max(8_000);
+            let frames = ((sr as usize) / 50).max(160); // 20 ms
+            if mono_tmp.len() < frames {
+                mono_tmp.resize(frames, 0);
+            }
+            let read = ring.pop_slice(&mut mono_tmp[..frames]);
+            if read < frames {
+                mono_tmp[read..frames].fill(0);
+            }
+            record_test_samples(stats, test_buf, sr, &mono_tmp[..frames]);
+        }
+        return Ok(());
+    };
+
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         struct ComDrop(bool);
@@ -579,20 +723,10 @@ fn run_wasapi_mic_renderer(
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator init failed: {e}"))?;
 
-        let target_id = cfg
-            .render_device_id
-            .clone()
-            .or_else(|| crate::find_preferred_virtual_mic_render_device().map(|d| d.id));
-
-        let device: IMMDevice = if let Some(ref wanted_id) = target_id {
-            let wide: Vec<u16> = wanted_id.encode_utf16().chain(std::iter::once(0)).collect();
-            enumerator
-                .GetDevice(PCWSTR(wide.as_ptr()))
-                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))
-                .map_err(|e| format!("无法打开虚拟麦克风渲染设备: {e}"))?
-        } else {
-            return Err("未找到虚拟声卡（请安装 VB-Cable 或在列表中选择虚拟扬声器设备）".to_string());
-        };
+        let wide: Vec<u16> = wanted_id.encode_utf16().chain(std::iter::once(0)).collect();
+        let device: IMMDevice = enumerator
+            .GetDevice(PCWSTR(wide.as_ptr()))
+            .map_err(|e| format!("无法打开虚拟麦克风渲染设备: {e}"))?;
 
         let audio_client: IAudioClient = device
             .Activate(CLSCTX_ALL, None)
@@ -712,12 +846,213 @@ fn run_wasapi_mic_renderer(
                 write_mono_to_render_buf(ptr, &mono_tmp[..avail_frames], dst_channels, fmt);
             }
 
+            record_test_samples(stats, test_buf, dst_rate, &mono_tmp[..avail_frames]);
             let _ = render_client.ReleaseBuffer(avail_frames as u32, 0);
         }
 
         let _ = audio_client.Stop();
         Ok(())
     }
+}
+
+#[inline]
+fn record_test_samples(
+    stats: &SharedMicStats,
+    test_buf: &Mutex<(u32, Vec<i16>)>,
+    sample_rate: u32,
+    samples: &[i16],
+) {
+    if stats.test_state.load(Ordering::Relaxed) != 1 {
+        return;
+    }
+    if let Ok(mut guard) = test_buf.lock() {
+        guard.0 = sample_rate;
+        let max_samples = (sample_rate as usize) * 3;
+        if guard.1.len() < max_samples {
+            let take = (max_samples - guard.1.len()).min(samples.len());
+            guard.1.extend_from_slice(&samples[..take]);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn play_mono_pcm_wasapi(
+    samples: &[i16],
+    src_rate: u32,
+    preferred_device_id: Option<&str>,
+    avoid_device_id: Option<&str>,
+    running: &AtomicBool,
+) -> Result<(), String> {
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        struct ComDrop(bool);
+        impl Drop for ComDrop {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+            }
+        }
+        let _com = ComDrop(hr.is_ok());
+
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("回放初始化失败: {e}"))?;
+
+        let open_by_id = |id: &str| -> Option<IMMDevice> {
+            let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+            enumerator.GetDevice(PCWSTR(wide.as_ptr())).ok()
+        };
+
+        let mut device: Option<IMMDevice> = None;
+        if let Some(pref) = preferred_device_id {
+            if Some(pref) != avoid_device_id {
+                device = open_by_id(pref);
+            }
+        }
+        if device.is_none() {
+            if let Ok(def_dev) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
+                let def_id = def_dev
+                    .GetId()
+                    .ok()
+                    .and_then(|p| {
+                        let s = p.to_string().ok();
+                        CoTaskMemFree(Some(p.0 as *const _));
+                        s
+                    });
+                if def_id.as_deref() != avoid_device_id {
+                    device = Some(def_dev);
+                }
+            }
+        }
+        if device.is_none() {
+            for dev_info in crate::list_output_devices() {
+                if Some(dev_info.id.as_str()) != avoid_device_id {
+                    if let Some(d) = open_by_id(&dev_info.id) {
+                        device = Some(d);
+                        break;
+                    }
+                }
+            }
+        }
+        let device = device.ok_or_else(|| "未找到可用于回放的音频输出设备".to_string())?;
+
+        let audio_client: IAudioClient = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("无法打开回放设备: {e}"))?;
+
+        let wfx_ptr = audio_client
+            .GetMixFormat()
+            .map_err(|e| format!("GetMixFormat failed: {e}"))?;
+
+        let dst_rate = (*wfx_ptr).nSamplesPerSec.max(8_000);
+        let dst_channels = (*wfx_ptr).nChannels as usize;
+        let fmt = detect_render_format(wfx_ptr)?;
+
+        let init_res = audio_client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            400_000,
+            0,
+            wfx_ptr,
+            None,
+        );
+        CoTaskMemFree(Some(wfx_ptr as *const _));
+        init_res.map_err(|e| format!("回放 WASAPI 初始化失败: {e}"))?;
+
+        let buffer_frames = audio_client
+            .GetBufferSize()
+            .map_err(|e| format!("GetBufferSize failed: {e}"))?;
+
+        let event: HANDLE = CreateEventW(None, false, false, PCWSTR::null())
+            .map_err(|e| format!("CreateEventW failed: {e}"))?;
+        struct HandleGuard(HANDLE);
+        impl Drop for HandleGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+        let _ev = HandleGuard(event);
+
+        audio_client
+            .SetEventHandle(event)
+            .map_err(|e| format!("SetEventHandle failed: {e}"))?;
+
+        let render_client: IAudioRenderClient = audio_client
+            .GetService()
+            .map_err(|e| format!("GetService failed: {e}"))?;
+
+        audio_client
+            .Start()
+            .map_err(|e| format!("回放启动失败: {e}"))?;
+
+        let ratio = (src_rate as f64) / (dst_rate as f64);
+        let mut src_pos = 0.0f64;
+        let mut mono_tmp = vec![0i16; (buffer_frames as usize).max(1024)];
+        let total_src = samples.len();
+
+        while running.load(Ordering::Acquire) && (src_pos as usize) < total_src {
+            if WaitForSingleObject(event, 50) != WAIT_OBJECT_0 {
+                continue;
+            }
+            let padding = audio_client.GetCurrentPadding().unwrap_or(buffer_frames);
+            let avail = buffer_frames.saturating_sub(padding) as usize;
+            if avail == 0 {
+                continue;
+            }
+            let Ok(ptr) = render_client.GetBuffer(avail as u32) else {
+                continue;
+            };
+            if mono_tmp.len() < avail {
+                mono_tmp.resize(avail, 0);
+            }
+            if (ratio - 1.0).abs() < 0.005 {
+                let idx = src_pos as usize;
+                let rem = total_src.saturating_sub(idx);
+                let take = rem.min(avail);
+                mono_tmp[..take].copy_from_slice(&samples[idx..idx + take]);
+                if take < avail {
+                    mono_tmp[take..avail].fill(0);
+                }
+                src_pos += take as f64;
+            } else {
+                for out_s in &mut mono_tmp[..avail] {
+                    let idx = src_pos as usize;
+                    if idx >= total_src {
+                        *out_s = 0;
+                    } else {
+                        let s0 = samples[idx] as f32;
+                        let s1 = samples.get(idx + 1).copied().unwrap_or(samples[idx]) as f32;
+                        let frac = (src_pos - (idx as f64)) as f32;
+                        *out_s = (s0 + (s1 - s0) * frac).clamp(-32768.0, 32767.0) as i16;
+                    }
+                    src_pos += ratio;
+                }
+            }
+            write_mono_to_render_buf(ptr, &mono_tmp[..avail], dst_channels, fmt);
+            let _ = render_client.ReleaseBuffer(avail as u32, 0);
+        }
+
+        // Let the last 60ms of WASAPI buffer drain cleanly before stopping
+        thread::sleep(Duration::from_millis(70));
+        let _ = audio_client.Stop();
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn play_mono_pcm_wasapi(
+    _samples: &[i16],
+    _src_rate: u32,
+    _preferred_device_id: Option<&str>,
+    _avoid_device_id: Option<&str>,
+    _running: &AtomicBool,
+) -> Result<(), String> {
+    Err("WASAPI playback is only supported on Windows".to_string())
 }
 
 #[cfg(windows)]
@@ -753,11 +1088,13 @@ unsafe fn write_mono_to_render_buf(
 }
 
 #[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
 fn run_wasapi_mic_renderer(
     _cfg: &MicConfig,
     _running: &AtomicBool,
     _ring: &SpscRingBuffer,
     _stats: &SharedMicStats,
+    _test_buf: &Mutex<(u32, Vec<i16>)>,
     _last_rx_ms: &AtomicU64,
     _epoch: Instant,
     _src_rate_atomic: &AtomicU32,

@@ -382,19 +382,25 @@ pub fn list_output_devices() -> Vec<AudioDeviceInfo> {
     wasapi::list_render_devices().unwrap_or_default()
 }
 
-/// Auto-detect a virtual audio cable render endpoint (VB-Cable / Virtual Speakers / VoiceMeeter)
-/// that feeds a corresponding Windows virtual microphone.
+/// Auto-detect a true paired virtual audio cable render endpoint (VB-Cable / VoiceMeeter / VAC)
+/// that bridges WASAPI Render directly to a Windows Virtual Microphone capture device.
+/// Note: `Virtual Speakers for AudioRelay` is intentionally excluded because it is an output-only
+/// driver NOT connected to `Virtual Mic for AudioRelay`.
 pub fn find_preferred_virtual_mic_render_device() -> Option<AudioDeviceInfo> {
     let devices = list_output_devices();
     let patterns = [
-        "virtual speakers",
         "cable input",
         "vb-audio",
-        "voicemeeter",
-        "virtual audio",
+        "voicemeeter input",
+        "voicemeeter aux input",
+        "voicemeeter vaio",
+        "virtual audio cable",
     ];
     for pat in patterns {
-        if let Some(found) = devices.iter().find(|d| d.name.to_lowercase().contains(pat)) {
+        if let Some(found) = devices.iter().find(|d| {
+            let lower = d.name.to_lowercase();
+            lower.contains(pat) && !lower.contains("audiorelay")
+        }) {
             return Some(found.clone());
         }
     }

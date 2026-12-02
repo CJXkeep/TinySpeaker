@@ -44,6 +44,7 @@ pub struct MicSnapshot {
     pub echo_suppress: bool,
     pub device_id: Option<String>,
     pub last_error: String,
+    pub test_state: u8,
 }
 
 pub struct DaemonState {
@@ -296,7 +297,7 @@ fn handle_connection(
             let st = guard.mic.stats();
             let mc = &guard.mic_config;
             format!(
-                "OK\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}\n",
+                "OK\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 if guard.mic.is_running() { 1 } else { 0 },
                 st.status as u8,
                 st.kbps,
@@ -306,6 +307,7 @@ fn handle_connection(
                 if mc.echo_suppress { 1 } else { 0 },
                 sanitize(mc.render_device_id.as_deref().unwrap_or("")),
                 sanitize(&st.last_error),
+                st.test_state,
             )
         }
         ["MIC_CONFIG", port, gain, echo, dev_id] => {
@@ -347,6 +349,14 @@ fn handle_connection(
             guard.mic.stop();
             pc_core::trim_working_set();
             "OK\n".to_string()
+        }
+        ["MIC_TEST"] => {
+            let guard = state.lock().unwrap();
+            let playback_dev = guard.config.device_id.clone();
+            match guard.mic.start_self_test(playback_dev) {
+                Ok(()) => "OK\n".to_string(),
+                Err(e) => format!("ERR\t{}\n", sanitize(&e)),
+            }
         }
         ["UI_CLOSED"] => {
             pc_core::trim_working_set();
@@ -598,6 +608,7 @@ impl IpcClient {
                 Some(parts[8].to_string())
             },
             last_error: parts[9].to_string(),
+            test_state: parts.get(10).and_then(|s| s.parse().ok()).unwrap_or(0),
         })
     }
 
@@ -635,6 +646,15 @@ impl IpcClient {
     pub fn mic_stop(&self) -> Result<(), String> {
         let _ = self.send_cmd("MIC_STOP")?;
         Ok(())
+    }
+
+    pub fn mic_test(&self) -> Result<(), String> {
+        let resp = self.send_cmd("MIC_TEST")?;
+        if resp.starts_with("OK") {
+            Ok(())
+        } else {
+            Err(resp.strip_prefix("ERR\t").unwrap_or(&resp).to_string())
+        }
     }
 
     pub fn notify_ui_closed(&self) {

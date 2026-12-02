@@ -86,7 +86,7 @@ pub fn run_ui(ipc_port: u16) {
         move |selected_id: Option<String>, selected_mic_id: Option<String>| {
             if let Ok(devs) = ipc.devices() {
                 let mut names = vec![SharedString::from("系统默认输出设备")];
-                let mut mic_names = vec![SharedString::from("自动匹配虚拟声卡 (Virtual Speakers / VB-Cable)")];
+                let mut mic_names = vec![SharedString::from("自动匹配虚拟声卡 (VB-Cable / VoiceMeeter)")];
                 let mut selected_idx = 0i32;
                 let mut selected_mic_idx = 0i32;
                 for (i, d) in devs.iter().enumerate() {
@@ -422,6 +422,7 @@ pub fn run_ui(ipc_port: u16) {
                 let _ = ipc.mic_stop();
                 ui.set_mic_running(false);
                 ui.set_mic_peak(0.0);
+                ui.set_mic_test_state(0);
             } else {
                 push_mic();
                 match ipc.mic_start() {
@@ -429,12 +430,34 @@ pub fn run_ui(ipc_port: u16) {
                         ui.set_mic_running(true);
                         ui.set_error_text(SharedString::from(""));
                         ui.set_hint_text(SharedString::from(
-                            "手机麦克风接收已开启（端口 45680，已同时打通 Wi-Fi UDP 与 USB 反向隧道）",
+                            "手机麦克风接收已开启（端口 45680），可点击「试录 3 秒回放」直接试听人声效果",
                         ));
                     }
                     Err(e) => {
                         ui.set_error_text(SharedString::from(e));
                     }
+                }
+            }
+        });
+    }
+
+    {
+        let ipc = ipc.clone();
+        let weak = app.as_weak();
+        app.on_test_mic(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            match ipc.mic_test() {
+                Ok(()) => {
+                    ui.set_mic_test_state(1);
+                    ui.set_error_text(SharedString::from(""));
+                    ui.set_hint_text(SharedString::from(
+                        "正在试录手机麦克风 3 秒，请对着手机说话，录完将自动回放…",
+                    ));
+                }
+                Err(e) => {
+                    ui.set_error_text(SharedString::from(e));
                 }
             }
         });
@@ -528,8 +551,19 @@ pub fn run_ui(ipc_port: u16) {
                     // Poll independent mic telemetry at ~3 Hz (every 3rd UI tick)
                     if t % 3 == 0 {
                         if let Ok(ms) = ipc.mic_status() {
+                            let prev_test = ui.get_mic_test_state();
                             ui.set_mic_running(ms.is_running);
                             ui.set_mic_status_code(ms.status as i32);
+                            ui.set_mic_test_state(ms.test_state as i32);
+                            if prev_test == 1 && ms.test_state == 2 {
+                                ui.set_hint_text(SharedString::from(
+                                    "试录完成，正在通过当前输出设备回放你的手机麦克风人声…",
+                                ));
+                            } else if prev_test == 2 && ms.test_state == 0 {
+                                ui.set_hint_text(SharedString::from(
+                                    "麦克风试录回放完成！可在上方微调增益或开启/关闭防回声",
+                                ));
+                            }
                             let label = match ms.status {
                                 MicStatus::Stopped => "未开启 · 独立通道 (45680)",
                                 MicStatus::Listening => "已就绪 · 静音省电待机 (VAD)",
