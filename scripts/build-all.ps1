@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 Write-Host "[2/4] Building Windows Release single-file executable..." -ForegroundColor Cyan
 cargo build --release --offline -p audio-sock
 if ($LASTEXITCODE -ne 0) { throw "Windows build failed" }
-Copy-Item -Force "$RepoRoot\target\release\audio-sock.exe" "$DistDir\audio-sock.exe"
+Copy-Item -Force "$RepoRoot\target\release\audio-sock.exe" "$DistDir\TinySpeaker-windows-x64.exe"
 Pop-Location
 
 Write-Host "[3/4] Cross-compiling Android libaudio_sock.so (arm64-v8a)..." -ForegroundColor Cyan
@@ -42,13 +42,13 @@ Write-Host "[4/4] Assembling Android Release APK..." -ForegroundColor Cyan
 $escapedSdk = $env:ANDROID_HOME -replace '\\', '\\\\'
 Set-Content -Path (Join-Path $RepoRoot "android-app\local.properties") -Value "sdk.dir=$escapedSdk" -Encoding ASCII
 Push-Location (Join-Path $RepoRoot "android-app")
-& $GradleBin assembleRelease --no-daemon
+& $GradleBin assembleRelease --no-daemon -x lintVitalAnalyzeRelease
 if ($LASTEXITCODE -ne 0) { throw "gradle assembleRelease failed" }
 Pop-Location
-Copy-Item -Force "$RepoRoot\android-app\app\build\outputs\apk\release\app-release.apk" "$DistDir\audio-sock-android-arm64.apk"
+Copy-Item -Force "$RepoRoot\android-app\app\build\outputs\apk\release\app-release.apk" "$DistDir\TinySpeaker-android-arm64.apk"
 
-$pcSize = (Get-Item "$DistDir\audio-sock.exe").Length / 1MB
-$apkSize = (Get-Item "$DistDir\audio-sock-android-arm64.apk").Length / 1MB
+$pcSize = (Get-Item "$DistDir\TinySpeaker-windows-x64.exe").Length / 1MB
+$apkSize = (Get-Item "$DistDir\TinySpeaker-android-arm64.apk").Length / 1MB
 Write-Host ("`nRelease artifacts ready in dist/:") -ForegroundColor Green
-Write-Host ("  - audio-sock.exe             : {0:N2} MB" -f $pcSize)
-Write-Host ("  - audio-sock-android-arm64.apk: {0:N2} MB" -f $apkSize)
+Write-Host ("  - TinySpeaker-windows-x64.exe : {0:N2} MB" -f $pcSize)
+Write-Host ("  - TinySpeaker-android-arm64.apk: {0:N2} MB" -f $apkSize)

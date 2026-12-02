@@ -180,10 +180,10 @@ unsafe fn sync_tray_visual(hwnd: HWND) {
     let (icon_raw, tip_str) = {
         let icons = ctx.icons.lock().unwrap();
         match status {
-            StreamStatus::Streaming => (icons.streaming, "Audio-Sock · 正在推流到手机"),
-            StreamStatus::SilenceSleep => (icons.sleeping, "Audio-Sock · 静音休眠（手机 0% 耗电）"),
-            StreamStatus::Error => (icons.idle, "Audio-Sock · 连接异常"),
-            StreamStatus::Stopped => (icons.idle, "Audio-Sock · 待机中（点击打开面板）"),
+            StreamStatus::Streaming => (icons.streaming, "TinySpeaker · 正在推流到手机"),
+            StreamStatus::SilenceSleep => (icons.sleeping, "TinySpeaker · 静音休眠（手机 0% 耗电）"),
+            StreamStatus::Error => (icons.idle, "TinySpeaker · 连接异常"),
+            StreamStatus::Stopped => (icons.idle, "TinySpeaker · 待机中（点击打开面板）"),
         }
     };
 
@@ -283,7 +283,7 @@ pub fn run_tray_loop(state: Arc<Mutex<DaemonState>>, ipc_port: u16, open_ui_on_s
             hIcon: HICON(initial_icon as *mut _),
             ..Default::default()
         };
-        let tip = wide_null("Audio-Sock · 待机中（点击打开面板）");
+        let tip = wide_null("TinySpeaker · 待机中（点击打开面板）");
         let len = tip.len().min(nid.szTip.len());
         nid.szTip[..len].copy_from_slice(&tip[..len]);
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
@@ -491,7 +491,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         } else {
             "切换到 USB 有线零耗电模式"
         });
-        let exit_label = wide_null("完全退出 Audio-Sock");
+        let exit_label = wide_null("完全退出 TinySpeaker");
 
         let chk = |cond: bool| {
             MF_STRING

@@ -219,7 +219,7 @@ class AudioSockService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (isUserMuted) "Audio-Sock 已静音" else "Audio-Sock 正在接收电脑音频"
+        val title = if (isUserMuted) "TinySpeaker 已静音" else "TinySpeaker 正在接收电脑音频"
         val muteLabel = if (isUserMuted) "恢复声音" else "静音"
 
         return Notification.Builder(this, CHANNEL_ID)
