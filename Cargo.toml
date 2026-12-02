@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/audio-proto",
+    "crates/pc-core",
+    "crates/pc-app",
+]
+# android-core is compiled separately for aarch64-linux-android via cargo-ndk
+exclude = [
+    "crates/android-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["audio-sock contributors"]
+
+[profile.release]
+opt-level = "z"       # Optimize for small binary & cache locality
+lto = true            # Full link-time optimization
+codegen-units = 1     # Maximum optimization & smaller binary
+panic = "abort"       # Strip unwinding tables
+strip = true          # Strip symbols for minimal footprint

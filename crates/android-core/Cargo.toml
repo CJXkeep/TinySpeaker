@@ -1,0 +1,21 @@
+[package]
+name = "android-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+name = "audio_sock"
+crate-type = ["cdylib"]
+
+[dependencies]
+audio-proto = { path = "../audio-proto" }
+jni = "0.21"
+oboe = "0.6"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,479 @@
+import {
+    Button,
+    ComboBox,
+    LineEdit,
+    Slider,
+    Switch,
+} from "std-widgets.slint";
+
+component ModePill inherits Rectangle {
+    in property <string> label;
+    in property <string> sublabel;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 44px;
+    border-radius: 6px;
+    background: selected ? #0067c0 : (ta.has-hover ? #2b2b2b : #202020);
+    border-width: 1px;
+    border-color: selected ? #4cc2ff : #383838;
+    animate background { duration: 120ms; }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: selected ? #ffffff : #e6e6e6;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.sublabel;
+            font-size: 10px;
+            color: selected ? #d6ecff : #9a9a9a;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component SectionCard inherits Rectangle {
+    background: #1c1c1c;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #2f2f2f;
+}
+
+export component AppWindow inherits Window {
+    title: "Audio-Sock";
+    preferred-width: 468px;
+    preferred-height: 800px;
+    min-width: 440px;
+    min-height: 760px;
+    background: #141414;
+
+    // Live daemon state
+    in-out property <bool> is-streaming: false;
+    in-out property <int> status-code: 0;
+    in-out property <string> status-text: "已停止 · 待机中";
+    in-out property <string> metric-text: "0 kbps · 48.0 kHz · 2ch";
+    in-out property <string> latency-text: "";
+    in-out property <float> peak-level: 0.0;
+    in-out property <string> hint-text: "";
+    in-out property <string> error-text: "";
+
+    // Network & pairing
+    in-out property <int> transport-mode: 0;
+    in-out property <string> target-ip: "192.168.1.100";
+    in-out property <string> target-port: "45678";
+    in-out property <string> local-ip: "127.0.0.1";
+    in-out property <image> qr-image;
+
+    // Audio & battery controls
+    in-out property <[string]> device-names: ["系统默认输出设备"];
+    in-out property <int> selected-device-idx: 0;
+    in-out property <int> power-mode: 0;
+    in-out property <int> codec-mode: 0;
+    in-out property <float> gain-percent: 100.0;
+    in-out property <bool> usb-prefer: true;
+    in-out property <bool> auto-stream: false;
+    in-out property <bool> silence-sleep: true;
+    in-out property <bool> autostart: false;
+
+    callback toggle-stream();
+    callback discover-phone();
+    callback apply-usb-mode();
+    callback refresh-devices();
+    callback config-changed();
+    callback autostart-toggled(bool);
+    callback hide-to-tray();
+    callback quit-daemon();
+
+    VerticalLayout {
+        padding: 15px;
+        spacing: 10px;
+
+        // 1. Header & Live Status Card
+        SectionCard {
+            VerticalLayout {
+                padding: 13px;
+                spacing: 7px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            y: 5px;
+                            background: status-code == 1 ? #3fb950
+                                      : status-code == 2 ? #60cdff
+                                      : status-code == 3 ? #f85149
+                                      : #6e7681;
+                        }
+
+                        Text {
+                            text: root.status-text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: #f3f3f3;
+                        }
+                    }
+
+                    Text {
+                        text: root.metric-text;
+                        font-size: 11px;
+                        color: #9e9e9e;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #2a2a2a;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: 6px;
+                        width: parent.width * Math.clamp(root.peak-level, 0.0, 1.0);
+                        border-radius: 3px;
+                        background: status-code == 2 ? #60cdff : #3fb950;
+                        animate width { duration: 60ms; }
+                    }
+                }
+
+                if root.latency-text != "" : Text {
+                    text: root.latency-text;
+                    font-size: 11px;
+                    color: #8b949e;
+                }
+
+                if root.hint-text != "" : Text {
+                    text: root.hint-text;
+                    font-size: 11px;
+                    color: #60cdff;
+                    wrap: word-wrap;
+                }
+
+                if root.error-text != "" : Text {
+                    text: root.error-text;
+                    font-size: 11px;
+                    color: #ff7b72;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // 2. Connection, Auto-Discover & USB Tunnel Card
+        SectionCard {
+            VerticalLayout {
+                padding: 13px;
+                spacing: 9px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "Wi-Fi 无线 (UDP)";
+                        sublabel: "无 ACK 省电 · 免插线";
+                        selected: root.transport-mode == 0;
+                        clicked => {
+                            root.transport-mode = 0;
+                            root.config-changed();
+                        }
+                    }
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "USB 有线 (ADB)";
+                        sublabel: "0 Wi-Fi 耗电 · 零丢包";
+                        selected: root.transport-mode == 1;
+                        clicked => { root.apply-usb-mode(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 7px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            LineEdit {
+                                horizontal-stretch: 2;
+                                placeholder-text: "手机 Wi-Fi IP (自动保留供回落)";
+                                text <=> root.target-ip;
+                                edited => { root.config-changed(); }
+                            }
+                            LineEdit {
+                                width: 74px;
+                                placeholder-text: "端口";
+                                text <=> root.target-port;
+                                edited => { root.config-changed(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                horizontal-stretch: 1;
+                                text: "自动发现手机";
+                                clicked => { root.discover-phone(); }
+                            }
+                            Button {
+                                horizontal-stretch: 1;
+                                text: "USB 一键连接";
+                                clicked => { root.apply-usb-mode(); }
+                            }
+                        }
+
+                        Text {
+                            text: "电脑 IP: " + root.local-ip + " · 插拔 USB 自动无感切换";
+                            font-size: 10px;
+                            color: #8c8c8c;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+
+                        Rectangle {
+                            width: 80px;
+                            height: 80px;
+                            border-radius: 6px;
+                            background: #ffffff;
+
+                            Image {
+                                x: 4px;
+                                y: 4px;
+                                width: 72px;
+                                height: 72px;
+                                source: root.qr-image;
+                                image-rendering: pixelated;
+                            }
+                        }
+                        Text {
+                            text: "配对码";
+                            font-size: 10px;
+                            color: #8c8c8c;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Audio Source, Gain & Battery Optimization Card
+        SectionCard {
+            VerticalLayout {
+                padding: 13px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "音频采集 · 增益 · 省电策略";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: #f0f0f0;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "刷新设备";
+                        clicked => { root.refresh-devices(); }
+                    }
+                }
+
+                ComboBox {
+                    model: root.device-names;
+                    current-index <=> root.selected-device-idx;
+                    selected => { root.config-changed(); }
+                }
+
+                // Software Gain Slider (50% - 200% with cubic soft-clipper)
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: space-between;
+                    Text {
+                        text: "软件增益 (防削波): " + Math.round(root.gain-percent) + "%";
+                        font-size: 12px;
+                        color: #dcdcdc;
+                        vertical-alignment: center;
+                    }
+                    Slider {
+                        horizontal-stretch: 1;
+                        minimum: 50;
+                        maximum: 200;
+                        value <=> root.gain-percent;
+                        released => { root.config-changed(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "省电听歌";
+                        sublabel: "40ms · 最省电";
+                        selected: root.power-mode == 0;
+                        clicked => {
+                            root.power-mode = 0;
+                            root.config-changed();
+                        }
+                    }
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "均衡模式";
+                        sublabel: "20ms · 日常";
+                        selected: root.power-mode == 1;
+                        clicked => {
+                            root.power-mode = 1;
+                            root.config-changed();
+                        }
+                    }
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "低延迟";
+                        sublabel: "10ms · 影音";
+                        selected: root.power-mode == 2;
+                        clicked => {
+                            root.power-mode = 2;
+                            root.config-changed();
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "裸 PCM（推荐）";
+                        sublabel: "手机 0% 解码开销";
+                        selected: root.codec-mode == 0;
+                        clicked => {
+                            root.codec-mode = 0;
+                            root.config-changed();
+                        }
+                    }
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "IMA-ADPCM";
+                        sublabel: "省 75% Wi-Fi 带宽";
+                        selected: root.codec-mode == 1;
+                        clicked => {
+                            root.codec-mode = 1;
+                            root.config-changed();
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "静音 2 秒自动休眠 (DTX · 手机 0% 耗电)";
+                        font-size: 11px;
+                        color: #dcdcdc;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        checked <=> root.silence-sleep;
+                        toggled => { root.config-changed(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "USB 优先热切换（插线切 USB，拔线回 Wi-Fi）";
+                        font-size: 11px;
+                        color: #dcdcdc;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        checked <=> root.usb-prefer;
+                        toggled => { root.config-changed(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "启动后自动连接并开始推流";
+                        font-size: 11px;
+                        color: #dcdcdc;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        checked <=> root.auto-stream;
+                        toggled => { root.config-changed(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "开机静默进托盘（常驻约 1–2 MB）";
+                        font-size: 11px;
+                        color: #dcdcdc;
+                        vertical-alignment: center;
+                    }
+                    Switch {
+                        checked <=> root.autostart;
+                        toggled => { root.autostart-toggled(root.autostart); }
+                    }
+                }
+            }
+        }
+
+        // 4. Primary Action Footer
+        HorizontalLayout {
+            spacing: 10px;
+
+            Button {
+                horizontal-stretch: 2;
+                primary: !root.is-streaming;
+                text: root.is-streaming ? "停止推流" : "开始推流到手机";
+                clicked => { root.toggle-stream(); }
+            }
+
+            Button {
+                horizontal-stretch: 1;
+                text: "隐藏到托盘";
+                clicked => { root.hide-to-tray(); }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "关窗即释放 UI 内存 · 托盘图标三色指示（灰/绿/蓝）";
+                font-size: 10px;
+                color: #7d7d7d;
+                vertical-alignment: center;
+            }
+            Button {
+                text: "完全退出";
+                clicked => { root.quit-daemon(); }
+            }
+        }
+    }
+}

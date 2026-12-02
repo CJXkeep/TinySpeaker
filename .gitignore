@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target/
+crates/android-core/target/
+**/*.rs.bk
+
+# Android build artifacts & local environment
+android-app/.gradle/
+android-app/.idea/
+android-app/local.properties
+android-app/app/build/
+android-app/app/src/main/jniLibs/
+android-app/keystore.properties
+*.jks
+*.keystore
+
+# Release staging output
+/dist/
