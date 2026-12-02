@@ -270,95 +270,165 @@ unsafe fn detect_sample_format(wfx: *const WAVEFORMATEX) -> Result<SampleFormat,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn convert_to_i16(
-    raw: &[u8],
-    frames: usize,
-    src_channels: usize,
-    dst_channels: usize,
-    fmt: SampleFormat,
-    silent: bool,
-    decim: usize,
-    gain: f32,
-    out: &mut Vec<i16>,
-) -> i16 {
-    let decim = decim.max(1);
-    let out_frames = frames / decim;
-    if out_frames == 0 {
-        return 0;
-    }
-    if silent {
-        let total = out_frames * dst_channels;
-        out.resize(out.len() + total, 0);
-        return 0;
-    }
+/// Lightweight stateful linear resampler + channel mixer + gain soft-clipper.
+/// Handles any sample rate conversion (e.g. 48k -> 44.1k, 48k -> 24k, 96k -> 48k)
+/// and Stereo <-> Mono downmixing with zero heap allocations on the hot path.
+struct AudioConverter {
+    src_rate: f64,
+    dst_rate: f64,
+    phase: f64,
+    prev_frame: [f32; 2],
+}
 
-    let apply_gain = (gain - 1.0).abs() > 0.01;
-    let inv_decim = 1.0 / (decim as f32);
-    let mut peak: i32 = 0;
-
-    match fmt {
-        SampleFormat::F32 => {
-            let samples_f32: &[f32] = unsafe {
-                std::slice::from_raw_parts(raw.as_ptr() as *const f32, frames * src_channels)
-            };
-            for of in 0..out_frames {
-                for ch in 0..dst_channels {
-                    let mut sum = 0.0f32;
-                    for d in 0..decim {
-                        let base = (of * decim + d) * src_channels;
-                        sum += if ch < src_channels {
-                            samples_f32[base + ch]
-                        } else {
-                            samples_f32[base]
-                        };
-                    }
-                    let avg = sum * inv_decim;
-                    let clamped = if apply_gain {
-                        audio_proto::apply_gain_soft_clip(avg, gain)
-                    } else {
-                        (avg.clamp(-1.0, 1.0) * 32767.0) as i16
-                    };
-                    let abs = (clamped as i32).abs();
-                    if abs > peak {
-                        peak = abs;
-                    }
-                    out.push(clamped);
-                }
-            }
+impl AudioConverter {
+    fn new(src_rate: u32, dst_rate: u32) -> Self {
+        Self {
+            src_rate: src_rate as f64,
+            dst_rate: dst_rate as f64,
+            phase: 0.0,
+            prev_frame: [0.0; 2],
         }
-        SampleFormat::I16 => {
-            let samples_i16: &[i16] = unsafe {
-                std::slice::from_raw_parts(raw.as_ptr() as *const i16, frames * src_channels)
-            };
-            for of in 0..out_frames {
-                for ch in 0..dst_channels {
-                    let mut sum = 0.0f32;
-                    for d in 0..decim {
-                        let base = (of * decim + d) * src_channels;
-                        let s = if ch < src_channels {
-                            samples_i16[base + ch]
-                        } else {
-                            samples_i16[base]
-                        };
-                        sum += (s as f32) / 32768.0;
-                    }
-                    let avg = sum * inv_decim;
-                    let clamped = if apply_gain {
-                        audio_proto::apply_gain_soft_clip(avg, gain)
-                    } else {
-                        (avg.clamp(-1.0, 1.0) * 32767.0) as i16
-                    };
-                    let abs = (clamped as i32).abs();
-                    if abs > peak {
-                        peak = abs;
-                    }
-                    out.push(clamped);
-                }
+    }
+
+    #[inline]
+    fn read_stereo_sample(
+        raw: &[u8],
+        frame: usize,
+        src_channels: usize,
+        fmt: SampleFormat,
+    ) -> (f32, f32) {
+        match fmt {
+            SampleFormat::F32 => {
+                let s: &[f32] = unsafe {
+                    std::slice::from_raw_parts(raw.as_ptr() as *const f32, (frame + 1) * src_channels)
+                };
+                let base = frame * src_channels;
+                let l = s[base];
+                let r = if src_channels >= 2 { s[base + 1] } else { l };
+                (l, r)
+            }
+            SampleFormat::I16 => {
+                let s: &[i16] = unsafe {
+                    std::slice::from_raw_parts(raw.as_ptr() as *const i16, (frame + 1) * src_channels)
+                };
+                let base = frame * src_channels;
+                let l = (s[base] as f32) / 32768.0;
+                let r = if src_channels >= 2 {
+                    (s[base + 1] as f32) / 32768.0
+                } else {
+                    l
+                };
+                (l, r)
             }
         }
     }
-    peak.min(32767) as i16
+
+    #[allow(clippy::too_many_arguments)]
+    fn process(
+        &mut self,
+        raw: &[u8],
+        frames: usize,
+        src_channels: usize,
+        dst_channels: usize,
+        fmt: SampleFormat,
+        silent: bool,
+        gain: f32,
+        out: &mut Vec<i16>,
+    ) -> i16 {
+        if frames == 0 {
+            return 0;
+        }
+        let step = self.src_rate / self.dst_rate;
+        let apply_gain = (gain - 1.0).abs() > 0.01;
+        let mut peak: i32 = 0;
+
+        if silent {
+            // Fast silence path preserving resampler phase continuity.
+            let mut count = 0usize;
+            while self.phase < frames as f64 {
+                count += 1;
+                self.phase += step;
+            }
+            self.phase -= frames as f64;
+            self.prev_frame = [0.0; 2];
+            out.resize(out.len() + count * dst_channels, 0);
+            return 0;
+        }
+
+        // Fast pass-through path when sample rates match identically.
+        if (self.src_rate - self.dst_rate).abs() < 0.5 {
+            for f in 0..frames {
+                let (l, r) = Self::read_stereo_sample(raw, f, src_channels, fmt);
+                if dst_channels == 1 {
+                    let mono = (l + r) * 0.5;
+                    let c = if apply_gain {
+                        audio_proto::apply_gain_soft_clip(mono, gain)
+                    } else {
+                        (mono.clamp(-1.0, 1.0) * 32767.0) as i16
+                    };
+                    peak = peak.max((c as i32).abs());
+                    out.push(c);
+                } else {
+                    for s in [l, r] {
+                        let c = if apply_gain {
+                            audio_proto::apply_gain_soft_clip(s, gain)
+                        } else {
+                            (s.clamp(-1.0, 1.0) * 32767.0) as i16
+                        };
+                        peak = peak.max((c as i32).abs());
+                        out.push(c);
+                    }
+                }
+            }
+            let (ll, rr) = Self::read_stereo_sample(raw, frames - 1, src_channels, fmt);
+            self.prev_frame = [ll, rr];
+            return peak.min(32767) as i16;
+        }
+
+        // Linear-interpolated resampling path (supports 48k->44.1k, 48k->24k, 96k->48k, etc.).
+        while self.phase < frames as f64 {
+            let idx = self.phase.floor() as isize;
+            let frac = (self.phase - (idx as f64)) as f32;
+
+            let (l0, r0) = if idx < 0 {
+                (self.prev_frame[0], self.prev_frame[1])
+            } else {
+                Self::read_stereo_sample(raw, idx as usize, src_channels, fmt)
+            };
+            let next_idx = ((idx + 1).max(0) as usize).min(frames - 1);
+            let (l1, r1) = Self::read_stereo_sample(raw, next_idx, src_channels, fmt);
+
+            let l = l0 + (l1 - l0) * frac;
+            let r = r0 + (r1 - r0) * frac;
+
+            if dst_channels == 1 {
+                let mono = (l + r) * 0.5;
+                let c = if apply_gain {
+                    audio_proto::apply_gain_soft_clip(mono, gain)
+                } else {
+                    (mono.clamp(-1.0, 1.0) * 32767.0) as i16
+                };
+                peak = peak.max((c as i32).abs());
+                out.push(c);
+            } else {
+                for s in [l, r] {
+                    let c = if apply_gain {
+                        audio_proto::apply_gain_soft_clip(s, gain)
+                    } else {
+                        (s.clamp(-1.0, 1.0) * 32767.0) as i16
+                    };
+                    peak = peak.max((c as i32).abs());
+                    out.push(c);
+                }
+            }
+
+            self.phase += step;
+        }
+        self.phase -= frames as f64;
+        let (ll, rr) = Self::read_stereo_sample(raw, frames - 1, src_channels, fmt);
+        self.prev_frame = [ll, rr];
+        peak.min(32767) as i16
+    }
 }
 
 /// Main WASAPI loopback capture -> packetization -> UDP / USB-TCP send loop.
@@ -426,17 +496,21 @@ fn run_loopback_session(
             .map_err(|e| format!("GetMixFormat failed: {e}"))?;
 
         let raw_sample_rate = (*wfx_ptr).nSamplesPerSec;
-        // Protect bandwidth & Android AAudio compatibility: decimate >48kHz (e.g. 96/192kHz) down to <=48kHz.
-        let decim = if raw_sample_rate > 48_000 {
-            ((raw_sample_rate + 24_000) / 48_000).max(2) as usize
-        } else {
-            1usize
+        let sample_rate = match config.target_sample_rate {
+            48_000 | 44_100 | 24_000 => config.target_sample_rate,
+            _ => {
+                if raw_sample_rate > 48_000 {
+                    48_000
+                } else {
+                    raw_sample_rate
+                }
+            }
         };
-        let sample_rate = raw_sample_rate / (decim as u32);
         let gain = (config.gain_percent.clamp(50, 200) as f32) / 100.0;
         let src_channels = (*wfx_ptr).nChannels as usize;
-        let dst_channels = src_channels.clamp(1, 2);
+        let dst_channels = (config.target_channels as usize).clamp(1, 2);
         let sample_fmt = detect_sample_format(wfx_ptr)?;
+        let mut converter = AudioConverter::new(raw_sample_rate, sample_rate);
 
         stats.sample_rate.store(sample_rate, Ordering::Relaxed);
         stats.channels.store(dst_channels as u32, Ordering::Relaxed);
@@ -541,14 +615,13 @@ fn run_loopback_session(
                             std::slice::from_raw_parts(data_ptr, frames * bytes_per_frame)
                         };
 
-                        let peak = convert_to_i16(
+                        let peak = converter.process(
                             raw,
                             frames,
                             src_channels,
                             dst_channels,
                             sample_fmt,
                             is_silent,
-                            decim,
                             gain,
                             &mut accum_samples,
                         );

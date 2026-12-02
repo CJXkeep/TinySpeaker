@@ -8,8 +8,8 @@ use audio_proto::{Codec, DEFAULT_PORT, PowerMode, TransportMode};
 use pc_core::{AudioDeviceInfo, StreamStatus};
 use qrcode::{Color, QrCode};
 use slint::{
-    CloseRequestResponse, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, Timer,
-    TimerMode, VecModel,
+    CloseRequestResponse, Image, Model, ModelRc, PhysicalPosition, Rgb8Pixel, SharedPixelBuffer,
+    SharedString, Timer, TimerMode, VecModel,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -114,6 +114,13 @@ pub fn run_ui(ipc_port: u16) {
         app.set_power_mode(snap.power_mode as i32);
         app.set_codec_mode(snap.codec as i32);
         app.set_transport_mode(snap.transport as i32);
+        app.set_sample_rate_idx(match snap.target_sample_rate {
+            48_000 => 1,
+            44_100 => 2,
+            24_000 => 3,
+            _ => 0,
+        });
+        app.set_channel_mode(snap.target_channels.clamp(1, 2) as i32);
         app.set_gain_percent(snap.gain_percent as f32);
         app.set_usb_prefer(snap.usb_prefer);
         app.set_auto_stream(snap.auto_stream);
@@ -154,6 +161,13 @@ pub fn run_ui(ipc_port: u16) {
             let codec = Codec::from_u8(ui.get_codec_mode() as u8).unwrap_or(Codec::PcmI16Le);
             let transport = TransportMode::from_u8(ui.get_transport_mode() as u8);
             let gain = ui.get_gain_percent().round().clamp(50.0, 200.0) as u16;
+            let target_sr = match ui.get_sample_rate_idx() {
+                1 => 48_000,
+                2 => 44_100,
+                3 => 24_000,
+                _ => 0,
+            };
+            let target_ch = ui.get_channel_mode().clamp(1, 2) as u8;
             let usb_prefer = ui.get_usb_prefer();
             let auto_stream = ui.get_auto_stream();
             let sleep = ui.get_silence_sleep();
@@ -177,6 +191,8 @@ pub fn run_ui(ipc_port: u16) {
                 codec,
                 transport,
                 gain,
+                target_sr,
+                target_ch,
                 usb_prefer,
                 auto_stream,
                 sleep,
@@ -188,6 +204,30 @@ pub fn run_ui(ipc_port: u16) {
             }
         }
     };
+
+    // Custom borderless titlebar drag & minimize handlers
+    {
+        let weak = app.as_weak();
+        app.on_drag_window(move |dx, dy| {
+            if let Some(ui) = weak.upgrade() {
+                let win = ui.window();
+                let scale = win.scale_factor();
+                let pos = win.position();
+                let new_x = pos.x + (dx * scale).round() as i32;
+                let new_y = pos.y + (dy * scale).round() as i32;
+                win.set_position(PhysicalPosition::new(new_x, new_y));
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        app.on_minimize_window(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.window().set_minimized(true);
+            }
+        });
+    }
 
     {
         let push = push_config.clone();

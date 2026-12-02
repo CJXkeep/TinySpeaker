@@ -23,6 +23,8 @@ pub struct DaemonSnapshot {
     pub codec: Codec,
     pub transport: TransportMode,
     pub gain_percent: u16,
+    pub target_sample_rate: u32,
+    pub target_channels: u8,
     pub usb_prefer: bool,
     pub auto_stream: bool,
     pub silence_sleep: bool,
@@ -101,7 +103,7 @@ fn handle_connection(
             let stats = guard.streamer.stats();
             let cfg = &guard.config;
             format!(
-                "OK\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "OK\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 if guard.streamer.is_running() { 1 } else { 0 },
                 stats.status as u8,
                 stats.sample_rate,
@@ -114,6 +116,8 @@ fn handle_connection(
                 cfg.codec as u8,
                 cfg.transport as u8,
                 cfg.gain_percent,
+                cfg.target_sample_rate,
+                cfg.target_channels,
                 if cfg.usb_prefer { 1 } else { 0 },
                 if cfg.auto_stream { 1 } else { 0 },
                 if cfg.silence_sleep { 1 } else { 0 },
@@ -183,7 +187,7 @@ fn handle_connection(
                 Err(e) => format!("ERR\t{}\n", sanitize(&e)),
             }
         }
-        ["CONFIG", ip, port, power, codec, transport, gain, usb_prefer, auto_stream, sleep, dev_id] => {
+        ["CONFIG", ip, port, power, codec, transport, gain, sr, ch, usb_prefer, auto_stream, sleep, dev_id] => {
             let mut guard = state.lock().unwrap();
             if !ip.trim().is_empty() && *ip != "127.0.0.1" {
                 guard.config.target_ip = (*ip).to_string();
@@ -204,6 +208,15 @@ fn handle_connection(
             }
             if let Ok(g) = gain.parse::<u16>() {
                 guard.config.gain_percent = g.clamp(50, 200);
+            }
+            if let Ok(rate) = sr.parse::<u32>() {
+                guard.config.target_sample_rate = match rate {
+                    48_000 | 44_100 | 24_000 => rate,
+                    _ => 0,
+                };
+            }
+            if let Ok(channels) = ch.parse::<u8>() {
+                guard.config.target_channels = channels.clamp(1, 2);
             }
             guard.config.usb_prefer = *usb_prefer == "1";
             guard.config.auto_stream = *auto_stream == "1";
@@ -320,7 +333,7 @@ impl IpcClient {
     pub fn status(&self) -> Result<DaemonSnapshot, String> {
         let resp = self.send_cmd("STATUS")?;
         let parts: Vec<&str> = resp.split('\t').collect();
-        if parts.first() != Some(&"OK") || parts.len() < 18 {
+        if parts.first() != Some(&"OK") || parts.len() < 20 {
             return Err(format!("Malformed STATUS response: {resp}"));
         }
         Ok(DaemonSnapshot {
@@ -336,15 +349,17 @@ impl IpcClient {
             codec: Codec::from_u8(parts[10].parse().unwrap_or(0)).unwrap_or(Codec::PcmI16Le),
             transport: TransportMode::from_u8(parts[11].parse().unwrap_or(0)),
             gain_percent: parts[12].parse().unwrap_or(100),
-            usb_prefer: parts[13] == "1",
-            auto_stream: parts[14] == "1",
-            silence_sleep: parts[15] == "1",
-            device_id: if parts[16].is_empty() {
+            target_sample_rate: parts[13].parse().unwrap_or(0),
+            target_channels: parts[14].parse().unwrap_or(2),
+            usb_prefer: parts[15] == "1",
+            auto_stream: parts[16] == "1",
+            silence_sleep: parts[17] == "1",
+            device_id: if parts[18].is_empty() {
                 None
             } else {
-                Some(parts[16].to_string())
+                Some(parts[18].to_string())
             },
-            last_error: parts[17].to_string(),
+            last_error: parts[19].to_string(),
         })
     }
 
@@ -416,19 +431,23 @@ impl IpcClient {
         codec: Codec,
         transport: TransportMode,
         gain_percent: u16,
+        target_sample_rate: u32,
+        target_channels: u8,
         usb_prefer: bool,
         auto_stream: bool,
         silence_sleep: bool,
         device_id: Option<&str>,
     ) -> Result<(), String> {
         let cmd = format!(
-            "CONFIG\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "CONFIG\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             sanitize(ip),
             port,
             power as u8,
             codec as u8,
             transport as u8,
             gain_percent.clamp(50, 200),
+            target_sample_rate,
+            target_channels.clamp(1, 2),
             if usb_prefer { 1 } else { 0 },
             if auto_stream { 1 } else { 0 },
             if silence_sleep { 1 } else { 0 },

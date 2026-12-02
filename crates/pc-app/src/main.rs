@@ -45,6 +45,8 @@ fn main() {
             power_mode: PowerMode::PowerSaving,
             transport: TransportMode::WifiUdp,
             gain_percent: 100,
+            target_sample_rate: 0,
+            target_channels: 2,
             usb_prefer: false,
             auto_stream: false,
             silence_sleep: true,

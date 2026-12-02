@@ -45,6 +45,10 @@ pub struct StreamConfig {
     pub transport: TransportMode,
     /// Software gain percentage (50..=200, default 100) with cubic soft-clipping.
     pub gain_percent: u16,
+    /// Target output sample rate: `0` = Auto (native <= 48kHz), or explicit `48000` / `44100` / `24000`.
+    pub target_sample_rate: u32,
+    /// Output channels: `2` = Stereo (default), `1` = Mono (halves bandwidth).
+    pub target_channels: u8,
     /// Automatically prefer USB ADB when cable is plugged in and fall back to Wi-Fi on unplug.
     pub usb_prefer: bool,
     /// Automatically start streaming when daemon launches (e.g. on Windows startup).
@@ -65,6 +69,8 @@ impl Default for StreamConfig {
             power_mode: PowerMode::PowerSaving,
             transport: TransportMode::WifiUdp,
             gain_percent: 100,
+            target_sample_rate: 0,
+            target_channels: 2,
             usb_prefer: true,
             auto_stream: false,
             silence_sleep: true,
@@ -131,6 +137,19 @@ impl StreamConfig {
                             cfg.gain_percent = g.clamp(50, 200);
                         }
                     }
+                    "target_sample_rate" => {
+                        if let Ok(sr) = val.parse::<u32>() {
+                            cfg.target_sample_rate = match sr {
+                                48_000 | 44_100 | 24_000 => sr,
+                                _ => 0,
+                            };
+                        }
+                    }
+                    "target_channels" => {
+                        if let Ok(ch) = val.parse::<u8>() {
+                            cfg.target_channels = ch.clamp(1, 2);
+                        }
+                    }
                     "usb_prefer" => cfg.usb_prefer = val == "1" || val == "true",
                     "auto_stream" => cfg.auto_stream = val == "1" || val == "true",
                     "silence_sleep" => cfg.silence_sleep = val == "1" || val == "true",
@@ -150,7 +169,7 @@ impl StreamConfig {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "target_ip={}\nport={}\ndevice_id={}\ncodec={}\npower_mode={}\ntransport={}\ngain_percent={}\nusb_prefer={}\nauto_stream={}\nsilence_sleep={}\n",
+            "target_ip={}\nport={}\ndevice_id={}\ncodec={}\npower_mode={}\ntransport={}\ngain_percent={}\ntarget_sample_rate={}\ntarget_channels={}\nusb_prefer={}\nauto_stream={}\nsilence_sleep={}\n",
             self.target_ip.trim(),
             self.port,
             self.device_id.as_deref().unwrap_or(""),
@@ -158,6 +177,8 @@ impl StreamConfig {
             self.power_mode as u8,
             self.transport as u8,
             self.gain_percent.clamp(50, 200),
+            self.target_sample_rate,
+            self.target_channels.clamp(1, 2),
             if self.usb_prefer { 1 } else { 0 },
             if self.auto_stream { 1 } else { 0 },
             if self.silence_sleep { 1 } else { 0 },

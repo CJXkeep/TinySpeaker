@@ -1,6 +1,7 @@
 import {
     ComboBox,
     LineEdit,
+    ScrollView,
     Slider,
     Switch,
 } from "std-widgets.slint";
@@ -8,9 +9,11 @@ import {
 // ── Design Tokens (Windows 11 Dark Mica / Tools3000 Inspired) ──────────────
 global Theme {
     out property <color> bg-canvas:       #0e1116;
+    out property <color> bg-titlebar:     #12161e;
     out property <color> bg-panel:        #161a22;
     out property <color> bg-surface:      #1e232e;
     out property <color> bg-surface-hov:  #262c3a;
+    out property <color> border-window:   #2f3747;
     out property <color> border-subtle:   #282e3b;
     out property <color> border-strong:   #384152;
     out property <color> text-primary:    #f3f5f8;
@@ -31,6 +34,32 @@ component Card inherits Rectangle {
     border-radius: 10px;
     border-width: 1px;
     border-color: Theme.border-subtle;
+}
+
+component TitlebarBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> is-close: false;
+    callback clicked();
+
+    width: 38px;
+    height: 36px;
+    background: is-close
+        ? (ta.pressed ? #a82026 : (ta.has-hover ? #d9383f : transparent))
+        : (ta.pressed ? #2a3140 : (ta.has-hover ? #212734 : transparent));
+    animate background { duration: 90ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.glyph;
+        font-size: is-close ? 13px : 12px;
+        color: (is-close && ta.has-hover) ? #ffffff : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
 }
 
 component ActionBtn inherits Rectangle {
@@ -99,7 +128,7 @@ component SelectTile inherits Rectangle {
     in property <bool> selected;
     callback clicked();
 
-    height: 52px;
+    height: 50px;
     border-radius: 8px;
     background: selected ? #112a42 : (ta.has-hover ? Theme.bg-surface-hov : Theme.bg-surface);
     border-width: 1px;
@@ -115,8 +144,8 @@ component SelectTile inherits Rectangle {
     VerticalLayout {
         alignment: center;
         spacing: 2px;
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 8px;
+        padding-right: 8px;
 
         Text {
             text: root.title;
@@ -131,6 +160,33 @@ component SelectTile inherits Rectangle {
             color: selected ? #b8e4ff : Theme.text-secondary;
             horizontal-alignment: center;
         }
+    }
+}
+
+component ChoiceChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 6px;
+    background: active ? Theme.accent : (ta.has-hover ? Theme.bg-surface-hov : #161b24);
+    border-width: active ? 0px : 1px;
+    border-color: Theme.border-subtle;
+    animate background { duration: 100ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        font-size: 11px;
+        font-weight: active ? 600 : 400;
+        color: active ? #ffffff : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 }
 
@@ -206,38 +262,13 @@ component SettingToggleCard inherits Rectangle {
     }
 }
 
-component GainChip inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
-    callback clicked();
-
-    height: 24px;
-    border-radius: 5px;
-    background: active ? Theme.accent : (ta.has-hover ? Theme.bg-surface-hov : Theme.bg-surface);
-    border-width: active ? 0px : 1px;
-    border-color: Theme.border-subtle;
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    Text {
-        text: root.label;
-        font-size: 10px;
-        font-weight: active ? 600 : 400;
-        color: active ? #ffffff : Theme.text-secondary;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
-
 export component AppWindow inherits Window {
     title: "Audio-Sock";
-    preferred-width: 710px;
-    preferred-height: 468px;
-    min-width: 680px;
-    min-height: 450px;
+    no-frame: true;
+    preferred-width: 724px;
+    preferred-height: 500px;
+    min-width: 690px;
+    min-height: 470px;
     background: Theme.bg-canvas;
 
     // Navigation tab (0=连接, 1=音质与省电, 2=偏好)
@@ -252,7 +283,7 @@ export component AppWindow inherits Window {
     in-out property <string> format-val: "48 kHz · 2ch";
     in-out property <string> rtt-val: "-- ms";
     in-out property <string> loss-val: "0.0%";
-    in-out property <[float]> vu-bars: [0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06, 0.06];
+    in-out property <[float]> vu-bars: [0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08, 0.08];
     in-out property <string> hint-text: "";
     in-out property <string> error-text: "";
 
@@ -268,12 +299,19 @@ export component AppWindow inherits Window {
     in-out property <int> selected-device-idx: 0;
     in-out property <int> power-mode: 0;
     in-out property <int> codec-mode: 0;
+    in-out property <int> sample-rate-idx: 0; // 0=Auto(<=48k), 1=48000, 2=44100, 3=24000
+    in-out property <int> channel-mode: 2;    // 2=Stereo, 1=Mono
     in-out property <float> gain-percent: 100.0;
     in-out property <bool> usb-prefer: true;
     in-out property <bool> auto-stream: false;
     in-out property <bool> silence-sleep: true;
     in-out property <bool> autostart: false;
 
+    // Window chrome callbacks
+    callback drag-window(length, length);
+    callback minimize-window();
+
+    // App callbacks
     callback toggle-stream();
     callback discover-phone();
     callback apply-usb-mode();
@@ -283,693 +321,828 @@ export component AppWindow inherits Window {
     callback hide-to-tray();
     callback quit-daemon();
 
-    HorizontalLayout {
-        padding: 14px;
-        spacing: 14px;
+    // Outer 1px border framing our custom borderless dark window
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.bg-canvas;
+        border-width: 1px;
+        border-color: Theme.border-window;
 
-        // ════════════════════════════════════════════════════════════════════
-        // LEFT CONSOLE: Brand, Hero Power Ring, Live 12-Bar VU & Telemetry
-        // ════════════════════════════════════════════════════════════════════
-        Card {
-            width: 248px;
+        VerticalLayout {
+            padding: 1px;
+            spacing: 0px;
 
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
+            // ════════════════════════════════════════════════════════════════
+            // CUSTOM DARK TITLEBAR (replaces native white Windows chrome)
+            // ════════════════════════════════════════════════════════════════
+            Rectangle {
+                height: 36px;
+                background: Theme.bg-titlebar;
 
-                // Brand & Status Pill
                 HorizontalLayout {
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        // Vector Speaker Emblem
-                        Rectangle {
-                            width: 28px;
-                            height: 28px;
-                            border-radius: 7px;
-                            background: status-code == 1 ? Theme.green-soft
-                                      : status-code == 2 ? Theme.cyan-soft
-                                      : Theme.bg-surface;
-                            border-width: 1px;
-                            border-color: status-code == 1 ? Theme.green
-                                        : status-code == 2 ? Theme.accent-bright
-                                        : Theme.border-strong;
+                    spacing: 0px;
 
-                            Path {
-                                width: 16px;
-                                height: 16px;
-                                x: 6px;
-                                y: 6px;
-                                viewbox-width: 24;
-                                viewbox-height: 24;
-                                fill: status-code == 1 ? Theme.green
-                                    : status-code == 2 ? Theme.accent-bright
-                                    : Theme.accent-bright;
-                                commands: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z";
+                    // Draggable title zone
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: transparent;
+
+                        drag-ta := TouchArea {
+                            property <length> press-x;
+                            property <length> press-y;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                    self.press-x = self.mouse-x;
+                                    self.press-y = self.mouse-y;
+                                }
+                            }
+                            moved => {
+                                if (self.pressed) {
+                                    root.drag-window(self.mouse-x - self.press-x, self.mouse-y - self.press-y);
+                                }
                             }
                         }
 
-                        VerticalLayout {
-                            alignment: center;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            spacing: 8px;
+                            alignment: start;
+
+                            // Mini vector speaker icon
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                y: 9px;
+                                border-radius: 4px;
+                                background: status-code == 1 ? Theme.green-soft
+                                          : status-code == 2 ? Theme.cyan-soft
+                                          : Theme.bg-surface;
+
+                                Path {
+                                    width: 12px;
+                                    height: 12px;
+                                    x: 3px;
+                                    y: 3px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    fill: status-code == 1 ? Theme.green : Theme.accent-bright;
+                                    commands: "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z";
+                                }
+                            }
+
                             Text {
                                 text: "Audio-Sock";
-                                font-size: 14px;
-                                font-weight: 700;
-                                color: Theme.text-primary;
-                            }
-                            Text {
-                                text: root.device-badge;
-                                font-size: 10px;
-                                color: Theme.text-secondary;
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 22px;
-                        border-radius: 11px;
-                        background: status-code == 1 ? Theme.green-soft
-                                  : status-code == 2 ? Theme.cyan-soft
-                                  : status-code == 3 ? #3b171b
-                                  : Theme.bg-surface;
-                        border-width: 1px;
-                        border-color: status-code == 1 ? Theme.green
-                                    : status-code == 2 ? Theme.accent-bright
-                                    : status-code == 3 ? Theme.red
-                                    : Theme.border-subtle;
-
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            spacing: 5px;
-                            alignment: center;
-                            Rectangle {
-                                width: 6px;
-                                height: 6px;
-                                border-radius: 3px;
-                                y: 8px;
-                                background: status-code == 1 ? Theme.green
-                                          : status-code == 2 ? Theme.accent-bright
-                                          : status-code == 3 ? Theme.red
-                                          : Theme.text-muted;
-                            }
-                            Text {
-                                text: root.status-badge;
-                                font-size: 10px;
-                                font-weight: 600;
-                                color: Theme.text-primary;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-
-                // Hero Power / Stream Toggle Ring
-                HorizontalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 112px;
-                        height: 112px;
-                        border-radius: 56px;
-                        background: status-code == 1 ? #102a1b
-                                  : status-code == 2 ? #0f2536
-                                  : Theme.bg-surface;
-                        border-width: 2px;
-                        border-color: status-code == 1 ? Theme.green
-                                    : status-code == 2 ? Theme.accent-bright
-                                    : (hero-ta.has-hover ? Theme.accent-bright : Theme.border-strong);
-                        animate border-color { duration: 160ms; }
-                        animate background { duration: 160ms; }
-
-                        hero-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.toggle-stream(); }
-                        }
-
-                        // Inner circle
-                        Rectangle {
-                            x: 10px;
-                            y: 10px;
-                            width: 92px;
-                            height: 92px;
-                            border-radius: 46px;
-                            background: root.is-streaming
-                                ? (hero-ta.has-hover ? #1d2633 : #161d28)
-                                : (hero-ta.has-hover ? Theme.accent-hover : Theme.accent);
-                            animate background { duration: 140ms; }
-
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 4px;
-
-                                HorizontalLayout {
-                                    alignment: center;
-                                    if !root.is-streaming : Path {
-                                        width: 26px;
-                                        height: 26px;
-                                        viewbox-width: 24;
-                                        viewbox-height: 24;
-                                        fill: #ffffff;
-                                        commands: "M8 5v14l11-7z";
-                                    }
-                                    if root.is-streaming : Rectangle {
-                                        width: 20px;
-                                        height: 20px;
-                                        border-radius: 4px;
-                                        background: status-code == 2 ? Theme.accent-bright : Theme.green;
-                                    }
-                                }
-
-                                Text {
-                                    text: root.is-streaming ? "点击停止" : "开始推流";
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: #ffffff;
-                                    horizontal-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Live 12-Bar Audio Level Spectrum
-                Rectangle {
-                    height: 46px;
-                    border-radius: 8px;
-                    background: #101319;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 7px;
-                        padding-bottom: 7px;
-                        spacing: 5px;
-                        alignment: center;
-
-                        for lvl[i] in root.vu-bars : Rectangle {
-                            horizontal-stretch: 1;
-                            height: 32px;
-                            background: transparent;
-
-                            Rectangle {
-                                width: parent.width;
-                                height: Math.max(3px, parent.height * Math.clamp(lvl, 0.05, 1.0));
-                                y: parent.height - self.height;
-                                border-radius: 2px;
-                                background: status-code == 2 ? Theme.accent-bright
-                                          : lvl > 0.78 ? #f59e0b
-                                          : status-code == 1 ? Theme.green
-                                          : #2d3544;
-                                animate height { duration: 75ms; }
-                            }
-                        }
-                    }
-                }
-
-                // 2x2 Live Telemetry Grid
-                VerticalLayout {
-                    spacing: 6px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        MetricTile {
-                            horizontal-stretch: 1;
-                            label: "实时码率";
-                            value: root.bitrate-val;
-                        }
-                        MetricTile {
-                            horizontal-stretch: 1;
-                            label: "音频规格";
-                            value: root.format-val;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        MetricTile {
-                            horizontal-stretch: 1;
-                            label: "链路 RTT";
-                            value: root.rtt-val;
-                            value-color: Theme.accent-bright;
-                        }
-                        MetricTile {
-                            horizontal-stretch: 1;
-                            label: "丢包率";
-                            value: root.loss-val;
-                            value-color: Theme.green;
-                        }
-                    }
-                }
-
-                Rectangle { vertical-stretch: 1; }
-
-                // Footer Tray / Exit actions
-                HorizontalLayout {
-                    spacing: 8px;
-                    ActionBtn {
-                        horizontal-stretch: 3;
-                        compact: true;
-                        label: "隐藏到托盘 (~2MB)";
-                        clicked => { root.hide-to-tray(); }
-                    }
-                    ActionBtn {
-                        horizontal-stretch: 2;
-                        compact: true;
-                        label: "退出";
-                        clicked => { root.quit-daemon(); }
-                    }
-                }
-            }
-        }
-
-        // ════════════════════════════════════════════════════════════════════
-        // RIGHT WORKSPACE: Segmented Tabs (连接 / 音质与省电 / 偏好)
-        // ════════════════════════════════════════════════════════════════════
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 10px;
-
-            // Top Tab Bar
-            Rectangle {
-                height: 40px;
-                border-radius: 9px;
-                background: Theme.bg-panel;
-                border-width: 1px;
-                border-color: Theme.border-subtle;
-
-                HorizontalLayout {
-                    padding: 4px;
-                    spacing: 4px;
-                    TabPill {
-                        horizontal-stretch: 1;
-                        label: "连接与设备";
-                        active: root.active-tab == 0;
-                        clicked => { root.active-tab = 0; }
-                    }
-                    TabPill {
-                        horizontal-stretch: 1;
-                        label: "音质与省电";
-                        active: root.active-tab == 1;
-                        clicked => { root.active-tab = 1; }
-                    }
-                    TabPill {
-                        horizontal-stretch: 1;
-                        label: "系统偏好";
-                        active: root.active-tab == 2;
-                        clicked => { root.active-tab = 2; }
-                    }
-                }
-            }
-
-            // Notification Banner (Info / Error)
-            if root.error-text != "" || root.hint-text != "" : Rectangle {
-                border-radius: 8px;
-                background: root.error-text != "" ? #311518 : #112636;
-                border-width: 1px;
-                border-color: root.error-text != "" ? #6b252b : #1d4e70;
-
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-top: 7px;
-                    padding-bottom: 7px;
-                    Text {
-                        text: root.error-text != "" ? root.error-text : root.hint-text;
-                        font-size: 11px;
-                        color: root.error-text != "" ? #ff9499 : #7cd4ff;
-                        wrap: word-wrap;
-                    }
-                }
-            }
-
-            // ─── TAB 0: CONNECTION & DEVICE ──────────────────────────────
-            if root.active-tab == 0 : Card {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    padding: 15px;
-                    spacing: 12px;
-
-                    Text {
-                        text: "传输通道";
-                        font-size: 12px;
-                        font-weight: 600;
-                        color: Theme.text-secondary;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        SelectTile {
-                            horizontal-stretch: 1;
-                            title: "Wi-Fi 无线 (UDP)";
-                            subtitle: "无 ACK 射频省电 · 免插线";
-                            selected: root.transport-mode == 0;
-                            clicked => {
-                                root.transport-mode = 0;
-                                root.config-changed();
-                            }
-                        }
-                        SelectTile {
-                            horizontal-stretch: 1;
-                            title: "USB 有线 (ADB)";
-                            subtitle: "0 Wi-Fi 耗电 · 零丢包";
-                            selected: root.transport-mode == 1;
-                            clicked => { root.apply-usb-mode(); }
-                        }
-                    }
-
-                    // Target Phone + Native QR Pair Block
-                    Rectangle {
-                        border-radius: 8px;
-                        background: Theme.bg-surface;
-                        border-width: 1px;
-                        border-color: Theme.border-subtle;
-
-                        HorizontalLayout {
-                            padding: 12px;
-                            spacing: 12px;
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 8px;
-
-                                Text {
-                                    text: "目标手机地址（自动保留 Wi-Fi IP 供拔线回落）";
-                                    font-size: 11px;
-                                    color: Theme.text-secondary;
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    LineEdit {
-                                        horizontal-stretch: 3;
-                                        placeholder-text: "手机局域网 IP";
-                                        text <=> root.target-ip;
-                                        edited => { root.config-changed(); }
-                                    }
-                                    LineEdit {
-                                        width: 74px;
-                                        placeholder-text: "端口";
-                                        text <=> root.target-port;
-                                        edited => { root.config-changed(); }
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    ActionBtn {
-                                        horizontal-stretch: 1;
-                                        primary: true;
-                                        compact: true;
-                                        label: "自动发现手机";
-                                        clicked => { root.discover-phone(); }
-                                    }
-                                    ActionBtn {
-                                        horizontal-stretch: 1;
-                                        compact: true;
-                                        label: "USB 一键打通";
-                                        clicked => { root.apply-usb-mode(); }
-                                    }
-                                }
-
-                                Text {
-                                    text: "电脑局域网 IP: " + root.local-ip;
-                                    font-size: 10px;
-                                    color: Theme.text-muted;
-                                }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 4px;
-                                Rectangle {
-                                    width: 82px;
-                                    height: 82px;
-                                    border-radius: 7px;
-                                    background: #ffffff;
-                                    Image {
-                                        x: 4px;
-                                        y: 4px;
-                                        width: 74px;
-                                        height: 74px;
-                                        source: root.qr-image;
-                                        image-rendering: pixelated;
-                                    }
-                                }
-                                Text {
-                                    text: "配对信息码";
-                                    font-size: 9px;
-                                    color: Theme.text-muted;
-                                    horizontal-alignment: center;
-                                }
-                            }
-                        }
-                    }
-
-                    // Audio Capture Endpoint Selector
-                    VerticalLayout {
-                        spacing: 6px;
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text {
-                                text: "电脑采集声卡（WASAPI Loopback）";
                                 font-size: 12px;
                                 font-weight: 600;
-                                color: Theme.text-secondary;
+                                color: Theme.text-primary;
                                 vertical-alignment: center;
                             }
-                            ActionBtn {
-                                width: 72px;
-                                compact: true;
-                                label: "刷新列表";
-                                clicked => { root.refresh-devices(); }
-                            }
-                        }
 
-                        ComboBox {
-                            model: root.device-names;
-                            current-index <=> root.selected-device-idx;
-                            selected => { root.config-changed(); }
+                            Text {
+                                text: "·  " + root.device-badge;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
                         }
                     }
 
-                    Rectangle { vertical-stretch: 1; }
+                    // Window control buttons (Minimize / Hide to Tray / Close to Tray)
+                    TitlebarBtn {
+                        glyph: "—";
+                        clicked => { root.minimize-window(); }
+                    }
+                    TitlebarBtn {
+                        glyph: "✕";
+                        is-close: true;
+                        clicked => { root.hide-to-tray(); }
+                    }
                 }
             }
 
-            // ─── TAB 1: AUDIO QUALITY & POWER ────────────────────────────
-            if root.active-tab == 1 : Card {
+            // Hairline separator under titlebar
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+
+            // ════════════════════════════════════════════════════════════════
+            // MAIN 2-COLUMN WORKSPACE
+            // ════════════════════════════════════════════════════════════════
+            HorizontalLayout {
                 vertical-stretch: 1;
-                VerticalLayout {
-                    padding: 15px;
-                    spacing: 12px;
+                padding: 13px;
+                spacing: 13px;
 
-                    Text {
-                        text: "省电 / 延迟档位（实时同步手机 Oboe 引擎）";
-                        font-size: 12px;
-                        font-weight: 600;
-                        color: Theme.text-secondary;
-                    }
+                // ── LEFT CONSOLE ────────────────────────────────────────────
+                Card {
+                    width: 246px;
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        SelectTile {
-                            horizontal-stretch: 1;
-                            title: "省电听歌";
-                            subtitle: "40ms · 最省电";
-                            selected: root.power-mode == 0;
-                            clicked => {
-                                root.power-mode = 0;
-                                root.config-changed();
-                            }
-                        }
-                        SelectTile {
-                            horizontal-stretch: 1;
-                            title: "均衡日常";
-                            subtitle: "20ms · 视频";
-                            selected: root.power-mode == 1;
-                            clicked => {
-                                root.power-mode = 1;
-                                root.config-changed();
-                            }
-                        }
-                        SelectTile {
-                            horizontal-stretch: 1;
-                            title: "极速低延迟";
-                            subtitle: "10ms · 影音";
-                            selected: root.power-mode == 2;
-                            clicked => {
-                                root.power-mode = 2;
-                                root.config-changed();
-                            }
-                        }
-                    }
+                    VerticalLayout {
+                        padding: 15px;
+                        spacing: 12px;
 
-                    Text {
-                        text: "音频编码方式";
-                        font-size: 12px;
-                        font-weight: 600;
-                        color: Theme.text-secondary;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        SelectTile {
-                            horizontal-stretch: 1;
-                            title: "裸 PCM（推荐）";
-                            subtitle: "无损直传 · 手机 0% 解码耗电";
-                            selected: root.codec-mode == 0;
-                            clicked => {
-                                root.codec-mode = 0;
-                                root.config-changed();
-                            }
-                        }
-                        SelectTile {
-                            horizontal-stretch: 1;
-                            title: "IMA-ADPCM (4:1)";
-                            subtitle: "省 75% Wi-Fi 带宽 · 弱网推荐";
-                            selected: root.codec-mode == 1;
-                            clicked => {
-                                root.codec-mode = 1;
-                                root.config-changed();
-                            }
-                        }
-                    }
-
-                    // Software Gain Card
-                    Rectangle {
-                        border-radius: 8px;
-                        background: Theme.bg-surface;
-                        border-width: 1px;
-                        border-color: Theme.border-subtle;
-
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 8px;
-
-                            HorizontalLayout {
-                                alignment: space-between;
+                        // Brand & Status Pill
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                alignment: center;
                                 Text {
-                                    text: "软件音量增益（三次软削波防破音）";
-                                    font-size: 12px;
-                                    font-weight: 600;
+                                    text: "实时控制台";
+                                    font-size: 13px;
+                                    font-weight: 700;
                                     color: Theme.text-primary;
                                 }
                                 Text {
-                                    text: Math.round(root.gain-percent) + "%";
-                                    font-size: 13px;
-                                    font-weight: 700;
-                                    color: Theme.accent-bright;
+                                    text: root.device-badge;
+                                    font-size: 10px;
+                                    color: Theme.text-secondary;
                                 }
                             }
 
-                            Slider {
-                                minimum: 50;
-                                maximum: 200;
-                                value <=> root.gain-percent;
-                                released => { root.config-changed(); }
+                            Rectangle {
+                                height: 22px;
+                                border-radius: 11px;
+                                background: status-code == 1 ? Theme.green-soft
+                                          : status-code == 2 ? Theme.cyan-soft
+                                          : status-code == 3 ? #3b171b
+                                          : Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: status-code == 1 ? Theme.green
+                                            : status-code == 2 ? Theme.accent-bright
+                                            : status-code == 3 ? Theme.red
+                                            : Theme.border-subtle;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 5px;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        y: 8px;
+                                        background: status-code == 1 ? Theme.green
+                                                  : status-code == 2 ? Theme.accent-bright
+                                                  : status-code == 3 ? Theme.red
+                                                  : Theme.text-muted;
+                                    }
+                                    Text {
+                                        text: root.status-badge;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
+                        }
+
+                        // Hero Power / Stream Toggle Ring
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 110px;
+                                height: 110px;
+                                border-radius: 55px;
+                                background: status-code == 1 ? #102a1b
+                                          : status-code == 2 ? #0f2536
+                                          : Theme.bg-surface;
+                                border-width: 2px;
+                                border-color: status-code == 1 ? Theme.green
+                                            : status-code == 2 ? Theme.accent-bright
+                                            : (hero-ta.has-hover ? Theme.accent-bright : Theme.border-strong);
+                                animate border-color { duration: 160ms; }
+                                animate background { duration: 160ms; }
+
+                                hero-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-stream(); }
+                                }
+
+                                Rectangle {
+                                    x: 10px;
+                                    y: 10px;
+                                    width: 90px;
+                                    height: 90px;
+                                    border-radius: 45px;
+                                    background: root.is-streaming
+                                        ? (hero-ta.has-hover ? #1d2633 : #161d28)
+                                        : (hero-ta.has-hover ? Theme.accent-hover : Theme.accent);
+                                    animate background { duration: 140ms; }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 4px;
+
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            if !root.is-streaming : Path {
+                                                width: 25px;
+                                                height: 25px;
+                                                viewbox-width: 24;
+                                                viewbox-height: 24;
+                                                fill: #ffffff;
+                                                commands: "M8 5v14l11-7z";
+                                            }
+                                            if root.is-streaming : Rectangle {
+                                                width: 19px;
+                                                height: 19px;
+                                                border-radius: 4px;
+                                                background: status-code == 2 ? Theme.accent-bright : Theme.green;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: root.is-streaming ? "点击停止" : "开始推流";
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: #ffffff;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Fixed Live 12-Bar Audio Level Spectrum (explicit min-width so bars never collapse)
+                        Rectangle {
+                            height: 46px;
+                            border-radius: 8px;
+                            background: #101319;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
 
                             HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+                                spacing: 5px;
+
+                                for lvl[i] in root.vu-bars : Rectangle {
+                                    min-width: 8px;
+                                    horizontal-stretch: 1;
+                                    height: 32px;
+                                    background: transparent;
+
+                                    Rectangle {
+                                        width: parent.width;
+                                        height: Math.max(4px, parent.height * Math.clamp(lvl, 0.08, 1.0));
+                                        y: parent.height - self.height;
+                                        border-radius: 2px;
+                                        background: status-code == 2 ? Theme.accent-bright
+                                                  : lvl > 0.78 ? #f59e0b
+                                                  : status-code == 1 ? Theme.green
+                                                  : #2b3342;
+                                        animate height { duration: 70ms; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2x2 Live Telemetry Grid
+                        VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
                                 spacing: 6px;
-                                GainChip {
+                                MetricTile {
                                     horizontal-stretch: 1;
-                                    label: "75%";
-                                    active: Math.round(root.gain-percent) == 75;
-                                    clicked => { root.gain-percent = 75; root.config-changed(); }
+                                    label: "实时码率";
+                                    value: root.bitrate-val;
                                 }
-                                GainChip {
+                                MetricTile {
                                     horizontal-stretch: 1;
-                                    label: "100% 原声";
-                                    active: Math.round(root.gain-percent) == 100;
-                                    clicked => { root.gain-percent = 100; root.config-changed(); }
+                                    label: "音频规格";
+                                    value: root.format-val;
                                 }
-                                GainChip {
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                MetricTile {
                                     horizontal-stretch: 1;
-                                    label: "130% 增强";
-                                    active: Math.round(root.gain-percent) == 130;
-                                    clicked => { root.gain-percent = 130; root.config-changed(); }
+                                    label: "链路 RTT";
+                                    value: root.rtt-val;
+                                    value-color: Theme.accent-bright;
                                 }
-                                GainChip {
+                                MetricTile {
                                     horizontal-stretch: 1;
-                                    label: "160% 响亮";
-                                    active: Math.round(root.gain-percent) == 160;
-                                    clicked => { root.gain-percent = 160; root.config-changed(); }
+                                    label: "丢包率";
+                                    value: root.loss-val;
+                                    value-color: Theme.green;
                                 }
+                            }
+                        }
+
+                        Rectangle { vertical-stretch: 1; }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ActionBtn {
+                                horizontal-stretch: 3;
+                                compact: true;
+                                label: "隐藏到托盘 (~2MB)";
+                                clicked => { root.hide-to-tray(); }
+                            }
+                            ActionBtn {
+                                horizontal-stretch: 2;
+                                compact: true;
+                                label: "退出";
+                                clicked => { root.quit-daemon(); }
+                            }
+                        }
+                    }
+                }
+
+                // ── RIGHT WORKSPACE (Scrollable Tabs) ───────────────────────
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 10px;
+
+                    // Top Tab Bar
+                    Rectangle {
+                        height: 40px;
+                        border-radius: 9px;
+                        background: Theme.bg-panel;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding: 4px;
+                            spacing: 4px;
+                            TabPill {
+                                horizontal-stretch: 1;
+                                label: "连接与设备";
+                                active: root.active-tab == 0;
+                                clicked => { root.active-tab = 0; }
+                            }
+                            TabPill {
+                                horizontal-stretch: 1;
+                                label: "音质与省电";
+                                active: root.active-tab == 1;
+                                clicked => { root.active-tab = 1; }
+                            }
+                            TabPill {
+                                horizontal-stretch: 1;
+                                label: "系统偏好";
+                                active: root.active-tab == 2;
+                                clicked => { root.active-tab = 2; }
                             }
                         }
                     }
 
-                    SettingToggleCard {
-                        title: "静音自动休眠 (DTX)";
-                        description: "电脑无声 2 秒后自动挂起手机音频硬件，无声时 0% 耗电";
-                        checked <=> root.silence-sleep;
-                        toggled => { root.config-changed(); }
-                    }
-
-                    Rectangle { vertical-stretch: 1; }
-                }
-            }
-
-            // ─── TAB 2: SYSTEM PREFERENCES ───────────────────────────────
-            if root.active-tab == 2 : Card {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    padding: 15px;
-                    spacing: 10px;
-
-                    Text {
-                        text: "自动化与驻留优化";
-                        font-size: 12px;
-                        font-weight: 600;
-                        color: Theme.text-secondary;
-                    }
-
-                    SettingToggleCard {
-                        title: "USB 优先热切换";
-                        description: "插上数据线自动切到零 Wi-Fi 耗电模式，拔线无缝回落 Wi-Fi";
-                        checked <=> root.usb-prefer;
-                        toggled => { root.config-changed(); }
-                    }
-
-                    SettingToggleCard {
-                        title: "启动后自动连接推流";
-                        description: "程序启动时自动按上次设备与传输模式开始推流";
-                        checked <=> root.auto-stream;
-                        toggled => { root.config-changed(); }
-                    }
-
-                    SettingToggleCard {
-                        title: "开机静默进系统托盘";
-                        description: "登录 Windows 自动以 --tray 静默运行，后台常驻仅 ~2 MB";
-                        checked <=> root.autostart;
-                        toggled => { root.autostart-toggled(root.autostart); }
-                    }
-
-                    Rectangle {
+                    // Notification Banner (Info / Error)
+                    if root.error-text != "" || root.hint-text != "" : Rectangle {
                         border-radius: 8px;
-                        background: #10141c;
+                        background: root.error-text != "" ? #311518 : #112636;
                         border-width: 1px;
-                        border-color: Theme.border-subtle;
+                        border-color: root.error-text != "" ? #6b252b : #1d4e70;
 
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 6px;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
                             Text {
-                                text: "极致轻量化架构说明";
+                                text: root.error-text != "" ? root.error-text : root.hint-text;
                                 font-size: 11px;
-                                font-weight: 600;
-                                color: Theme.accent-bright;
-                            }
-                            Text {
-                                text: "• 关窗即退出 UI 子进程，100% 立即释放前端内存，托盘常驻约 0.4–2 MB。\n• 托盘图标三色指示：绿 = 推流中 · 蓝 = 静音休眠 · 灰 = 待机。\n• 右键托盘可直接切档位、切 Wi-Fi/USB 与启停，平时无需打开窗口。";
-                                font-size: 11px;
-                                color: Theme.text-secondary;
+                                color: root.error-text != "" ? #ff9499 : #7cd4ff;
                                 wrap: word-wrap;
                             }
                         }
                     }
 
-                    Rectangle { vertical-stretch: 1; }
+                    // Scrollable Tab Content Area
+                    Card {
+                        vertical-stretch: 1;
+                        clip: true;
+
+                        ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            viewport-width: self.visible-width;
+
+                            // ─── TAB 0: CONNECTION & DEVICE ────────────────
+                            if root.active-tab == 0 : VerticalLayout {
+                                padding: 14px;
+                                spacing: 11px;
+
+                                Text {
+                                    text: "传输通道";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-secondary;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    SelectTile {
+                                        horizontal-stretch: 1;
+                                        title: "Wi-Fi 无线 (UDP)";
+                                        subtitle: "无 ACK 射频省电 · 免插线";
+                                        selected: root.transport-mode == 0;
+                                        clicked => {
+                                            root.transport-mode = 0;
+                                            root.config-changed();
+                                        }
+                                    }
+                                    SelectTile {
+                                        horizontal-stretch: 1;
+                                        title: "USB 有线 (ADB)";
+                                        subtitle: "0 Wi-Fi 耗电 · 零丢包";
+                                        selected: root.transport-mode == 1;
+                                        clicked => { root.apply-usb-mode(); }
+                                    }
+                                }
+
+                                Rectangle {
+                                    border-radius: 8px;
+                                    background: Theme.bg-surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding: 12px;
+                                        spacing: 12px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 8px;
+
+                                            Text {
+                                                text: "目标手机地址（自动保留 Wi-Fi IP 供拔线回落）";
+                                                font-size: 11px;
+                                                color: Theme.text-secondary;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                LineEdit {
+                                                    horizontal-stretch: 3;
+                                                    placeholder-text: "手机局域网 IP";
+                                                    text <=> root.target-ip;
+                                                    edited => { root.config-changed(); }
+                                                }
+                                                LineEdit {
+                                                    width: 72px;
+                                                    placeholder-text: "端口";
+                                                    text <=> root.target-port;
+                                                    edited => { root.config-changed(); }
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                ActionBtn {
+                                                    horizontal-stretch: 1;
+                                                    primary: true;
+                                                    compact: true;
+                                                    label: "自动发现手机";
+                                                    clicked => { root.discover-phone(); }
+                                                }
+                                                ActionBtn {
+                                                    horizontal-stretch: 1;
+                                                    compact: true;
+                                                    label: "USB 一键打通";
+                                                    clicked => { root.apply-usb-mode(); }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: "电脑局域网 IP: " + root.local-ip;
+                                                font-size: 10px;
+                                                color: Theme.text-muted;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            spacing: 4px;
+                                            Rectangle {
+                                                width: 82px;
+                                                height: 82px;
+                                                border-radius: 7px;
+                                                background: #ffffff;
+                                                Image {
+                                                    x: 4px;
+                                                    y: 4px;
+                                                    width: 74px;
+                                                    height: 74px;
+                                                    source: root.qr-image;
+                                                    image-rendering: pixelated;
+                                                }
+                                            }
+                                            Text {
+                                                text: "配对信息码";
+                                                font-size: 9px;
+                                                color: Theme.text-muted;
+                                                horizontal-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        Text {
+                                            text: "电脑采集声卡（WASAPI Loopback）";
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                        ActionBtn {
+                                            width: 72px;
+                                            compact: true;
+                                            label: "刷新列表";
+                                            clicked => { root.refresh-devices(); }
+                                        }
+                                    }
+
+                                    ComboBox {
+                                        model: root.device-names;
+                                        current-index <=> root.selected-device-idx;
+                                        selected => { root.config-changed(); }
+                                    }
+                                }
+                            }
+
+                            // ─── TAB 1: AUDIO QUALITY, FORMAT & POWER ──────
+                            if root.active-tab == 1 : VerticalLayout {
+                                padding: 14px;
+                                spacing: 11px;
+
+                                Text {
+                                    text: "省电 / 延迟档位（实时同步手机 Oboe 引擎）";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-secondary;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    SelectTile {
+                                        horizontal-stretch: 1;
+                                        title: "省电听歌";
+                                        subtitle: "40ms · 最省电";
+                                        selected: root.power-mode == 0;
+                                        clicked => {
+                                            root.power-mode = 0;
+                                            root.config-changed();
+                                        }
+                                    }
+                                    SelectTile {
+                                        horizontal-stretch: 1;
+                                        title: "均衡日常";
+                                        subtitle: "20ms · 视频";
+                                        selected: root.power-mode == 1;
+                                        clicked => {
+                                            root.power-mode = 1;
+                                            root.config-changed();
+                                        }
+                                    }
+                                    SelectTile {
+                                        horizontal-stretch: 1;
+                                        title: "极速低延迟";
+                                        subtitle: "10ms · 影音";
+                                        selected: root.power-mode == 2;
+                                        clicked => {
+                                            root.power-mode = 2;
+                                            root.config-changed();
+                                        }
+                                    }
+                                }
+
+                                // Configurable Audio Spec (Sample Rate + Channels)
+                                Rectangle {
+                                    border-radius: 8px;
+                                    background: Theme.bg-surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: "音频规格（采样率与声道）";
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.text-primary;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "自动 ≤48k";
+                                                active: root.sample-rate-idx == 0;
+                                                clicked => { root.sample-rate-idx = 0; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "48 kHz";
+                                                active: root.sample-rate-idx == 1;
+                                                clicked => { root.sample-rate-idx = 1; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "44.1 kHz";
+                                                active: root.sample-rate-idx == 2;
+                                                clicked => { root.sample-rate-idx = 2; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "24 kHz 省流";
+                                                active: root.sample-rate-idx == 3;
+                                                clicked => { root.sample-rate-idx = 3; root.config-changed(); }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "立体声 (2ch · 原生双声道)";
+                                                active: root.channel-mode == 2;
+                                                clicked => { root.channel-mode = 2; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "单声道 (1ch · 流量减半)";
+                                                active: root.channel-mode == 1;
+                                                clicked => { root.channel-mode = 1; root.config-changed(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "音频编码方式";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-secondary;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    SelectTile {
+                                        horizontal-stretch: 1;
+                                        title: "裸 PCM（推荐）";
+                                        subtitle: "无损直传 · 手机 0% 解码耗电";
+                                        selected: root.codec-mode == 0;
+                                        clicked => {
+                                            root.codec-mode = 0;
+                                            root.config-changed();
+                                        }
+                                    }
+                                    SelectTile {
+                                        horizontal-stretch: 1;
+                                        title: "IMA-ADPCM (4:1)";
+                                        subtitle: "省 75% Wi-Fi 带宽 · 弱网推荐";
+                                        selected: root.codec-mode == 1;
+                                        clicked => {
+                                            root.codec-mode = 1;
+                                            root.config-changed();
+                                        }
+                                    }
+                                }
+
+                                // Software Gain Card
+                                Rectangle {
+                                    border-radius: 8px;
+                                    background: Theme.bg-surface;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            Text {
+                                                text: "软件音量增益（三次软削波防破音）";
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                color: Theme.text-primary;
+                                            }
+                                            Text {
+                                                text: Math.round(root.gain-percent) + "%";
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                color: Theme.accent-bright;
+                                            }
+                                        }
+
+                                        Slider {
+                                            minimum: 50;
+                                            maximum: 200;
+                                            value <=> root.gain-percent;
+                                            released => { root.config-changed(); }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "75%";
+                                                active: Math.round(root.gain-percent) == 75;
+                                                clicked => { root.gain-percent = 75; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "100% 原声";
+                                                active: Math.round(root.gain-percent) == 100;
+                                                clicked => { root.gain-percent = 100; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "130% 增强";
+                                                active: Math.round(root.gain-percent) == 130;
+                                                clicked => { root.gain-percent = 130; root.config-changed(); }
+                                            }
+                                            ChoiceChip {
+                                                horizontal-stretch: 1;
+                                                label: "160% 响亮";
+                                                active: Math.round(root.gain-percent) == 160;
+                                                clicked => { root.gain-percent = 160; root.config-changed(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingToggleCard {
+                                    title: "静音自动休眠 (DTX)";
+                                    description: "电脑无声 2 秒后自动挂起手机音频硬件，无声时 0% 耗电";
+                                    checked <=> root.silence-sleep;
+                                    toggled => { root.config-changed(); }
+                                }
+                            }
+
+                            // ─── TAB 2: SYSTEM PREFERENCES ─────────────────
+                            if root.active-tab == 2 : VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "自动化与驻留优化";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text-secondary;
+                                }
+
+                                SettingToggleCard {
+                                    title: "USB 优先热切换";
+                                    description: "插上数据线自动切到零 Wi-Fi 耗电模式，拔线无缝回落 Wi-Fi";
+                                    checked <=> root.usb-prefer;
+                                    toggled => { root.config-changed(); }
+                                }
+
+                                SettingToggleCard {
+                                    title: "启动后自动连接推流";
+                                    description: "程序启动时自动按上次设备与传输模式开始推流";
+                                    checked <=> root.auto-stream;
+                                    toggled => { root.config-changed(); }
+                                }
+
+                                SettingToggleCard {
+                                    title: "开机静默进系统托盘";
+                                    description: "登录 Windows 自动以 --tray 静默运行，后台常驻仅 ~2 MB";
+                                    checked <=> root.autostart;
+                                    toggled => { root.autostart-toggled(root.autostart); }
+                                }
+
+                                Rectangle {
+                                    border-radius: 8px;
+                                    background: #10141c;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "极致轻量化架构说明";
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: Theme.accent-bright;
+                                        }
+                                        Text {
+                                            text: "• 关窗即退出 UI 子进程，100% 立即释放前端内存，托盘常驻约 0.4–2 MB。\n• 托盘图标三色指示：绿 = 推流中 · 蓝 = 静音休眠 · 灰 = 待机。\n• 右键托盘可直接切档位、切 Wi-Fi/USB 与启停，平时无需打开窗口。";
+                                            font-size: 11px;
+                                            color: Theme.text-secondary;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
