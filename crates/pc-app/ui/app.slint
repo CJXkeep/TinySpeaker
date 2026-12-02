@@ -1,7 +1,6 @@
 import {
     ComboBox,
     LineEdit,
-    ScrollView,
     Slider,
     Switch,
 } from "std-widgets.slint";
@@ -128,7 +127,7 @@ component SelectTile inherits Rectangle {
     in property <bool> selected;
     callback clicked();
 
-    height: 50px;
+    height: 44px;
     border-radius: 8px;
     background: selected ? #112a42 : (ta.has-hover ? Theme.bg-surface-hov : Theme.bg-surface);
     border-width: 1px;
@@ -168,7 +167,7 @@ component ChoiceChip inherits Rectangle {
     in property <bool> active;
     callback clicked();
 
-    height: 28px;
+    height: 26px;
     border-radius: 6px;
     background: active ? Theme.accent : (ta.has-hover ? Theme.bg-surface-hov : #161b24);
     border-width: active ? 0px : 1px;
@@ -227,7 +226,7 @@ component SettingToggleCard inherits Rectangle {
     in-out property <bool> checked;
     callback toggled();
 
-    height: 54px;
+    height: 48px;
     border-radius: 8px;
     background: Theme.bg-surface;
     border-width: 1px;
@@ -265,10 +264,10 @@ component SettingToggleCard inherits Rectangle {
 export component AppWindow inherits Window {
     title: "Audio-Sock";
     no-frame: true;
-    preferred-width: 724px;
-    preferred-height: 500px;
-    min-width: 690px;
-    min-height: 470px;
+    preferred-width: 736px;
+    preferred-height: 576px;
+    min-width: 720px;
+    min-height: 564px;
     background: Theme.bg-canvas;
 
     // Navigation tab (0=连接, 1=音质与省电, 2=偏好)
@@ -714,20 +713,14 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    // Scrollable Tab Content Area
+                    // Zero-Scroll Clean Tab Content Area
                     Card {
                         vertical-stretch: 1;
-                        clip: true;
 
-                        ScrollView {
-                            width: 100%;
-                            height: 100%;
-                            viewport-width: self.visible-width;
-
-                            // ─── TAB 0: CONNECTION & DEVICE ────────────────
-                            if root.active-tab == 0 : VerticalLayout {
-                                padding: 14px;
-                                spacing: 11px;
+                        // ─── TAB 0: CONNECTION & DEVICE ────────────────────
+                        if root.active-tab == 0 : VerticalLayout {
+                            padding: 14px;
+                            spacing: 12px;
 
                                 Text {
                                     text: "传输通道";
@@ -869,12 +862,14 @@ export component AppWindow inherits Window {
                                         selected => { root.config-changed(); }
                                     }
                                 }
+
+                                Rectangle { vertical-stretch: 1; }
                             }
 
                             // ─── TAB 1: AUDIO QUALITY, FORMAT & POWER ──────
                             if root.active-tab == 1 : VerticalLayout {
-                                padding: 14px;
-                                spacing: 11px;
+                                padding: 13px;
+                                spacing: 8px;
 
                                 Text {
                                     text: "省电 / 延迟档位（实时同步手机 Oboe 引擎）";
@@ -925,8 +920,8 @@ export component AppWindow inherits Window {
                                     border-color: Theme.border-subtle;
 
                                     VerticalLayout {
-                                        padding: 12px;
-                                        spacing: 8px;
+                                        padding: 10px;
+                                        spacing: 6px;
 
                                         Text {
                                             text: "音频规格（采样率与声道）";
@@ -1020,8 +1015,8 @@ export component AppWindow inherits Window {
                                     border-color: Theme.border-subtle;
 
                                     VerticalLayout {
-                                        padding: 12px;
-                                        spacing: 8px;
+                                        padding: 10px;
+                                        spacing: 6px;
 
                                         HorizontalLayout {
                                             alignment: space-between;
@@ -1082,6 +1077,8 @@ export component AppWindow inherits Window {
                                     checked <=> root.silence-sleep;
                                     toggled => { root.config-changed(); }
                                 }
+
+                                Rectangle { vertical-stretch: 1; }
                             }
 
                             // ─── TAB 2: SYSTEM PREFERENCES ─────────────────
@@ -1140,8 +1137,9 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
+
+                                Rectangle { vertical-stretch: 1; }
                             }
-                        }
                     }
                 }
             }
